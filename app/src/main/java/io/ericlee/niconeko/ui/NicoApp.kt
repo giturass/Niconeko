@@ -1,0 +1,704 @@
+package io.ericlee.niconeko.ui
+
+import android.app.Activity
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import io.ericlee.niconeko.ui.translation.TranslationViewModel
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import io.ericlee.niconeko.BuildConfig
+import io.ericlee.niconeko.R
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.ericlee.niconeko.data.*
+import io.ericlee.niconeko.data.live.LiveProgram
+import io.ericlee.niconeko.data.live.parseLiveProgramId
+import io.ericlee.niconeko.data.live.toPlaybackItem
+import io.ericlee.niconeko.ui.live.LiveBrowseScreen
+import io.ericlee.niconeko.data.actions.*
+import io.ericlee.niconeko.ui.components.*
+import io.ericlee.niconeko.ui.actions.FavoritePickerSheet
+import io.ericlee.niconeko.ui.actions.VideoActionLoginDialog
+import io.ericlee.niconeko.ui.actions.MyAccountScreen
+import io.ericlee.niconeko.ui.actions.AccountLibraryScreen
+import io.ericlee.niconeko.ui.creator.rememberCreator
+import io.ericlee.niconeko.ui.creator.CreatorPresentation
+import io.ericlee.niconeko.ui.creator.CreatorProfileScreen
+import io.ericlee.niconeko.ui.player.VideoDetailScreen
+import io.ericlee.niconeko.ui.player.rememberPictureInPictureMode
+import io.ericlee.niconeko.data.player.PlaybackService
+import io.ericlee.niconeko.ui.theme.NicoTheme
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+private enum class Destination(val label: String, val symbol: NicoSymbol) {
+    Home("首页", NicoSymbol.Home), Ranking("排行榜", NicoSymbol.Ranking),
+    Activity("动态", NicoSymbol.Activity), My("我的", NicoSymbol.Person),
+}
+
+private enum class MyPage { Account, Favorites, WatchLater, Settings }
+
+@Composable
+fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationViewModel = viewModel()) {
+    val settings by model.settings.collectAsStateWithLifecycle()
+    val homeFeed by model.feed.collectAsStateWithLifecycle()
+    val liveFeed by model.liveFeed.collectAsStateWithLifecycle()
+    val genres by model.genres.collectAsStateWithLifecycle()
+    val searchFeed by model.searchFeed.collectAsStateWithLifecycle()
+    val watchLater by model.watchLater.collectAsStateWithLifecycle()
+    val searchHistory by model.searchHistory.collectAsStateWithLifecycle()
+    val stateHolder = rememberSaveableStateHolder()
+    val clearingTranslations by translationModel.clearingCache.collectAsStateWithLifecycle()
+    val homeGrid = rememberLazyGridState()
+    val searchGrid = rememberLazyGridState()
+    val favorites by model.favorites.collectAsStateWithLifecycle()
+    var destination by rememberSaveable { mutableStateOf(Destination.Home) }
+    var myPage by rememberSaveable { mutableStateOf(MyPage.Account) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var homeLive by rememberSaveable { mutableStateOf(false) }
+    var showAccountSheet by remember { mutableStateOf(false) }
+    var showLogin by remember { mutableStateOf(false) }
+    val account by model.account.collectAsStateWithLifecycle()
+    val follow by model.follow.collectAsStateWithLifecycle()
+    val videoActions by model.videoActions.collectAsStateWithLifecycle()
+    val favoriteDialog by model.favoriteDialog.collectAsStateWithLifecycle()
+    val actionFeedback by model.actionFeedback.collectAsStateWithLifecycle()
+    val remoteLibrary by model.remoteLibrary.collectAsStateWithLifecycle()
+    val actionSnackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val inPictureInPicture = rememberPictureInPictureMode()
+    val actionLifecycle = LocalLifecycleOwner.current.lifecycle
+    val restoredVideoId = remember { PlaybackService.currentVideo.value?.id }
+    var minimized by rememberSaveable { mutableStateOf(false) }
+    var bottomNavigationHeight by remember { mutableIntStateOf(0) }
+    var selectedVideo by rememberSaveable { mutableStateOf(PlaybackService.currentVideo.value?.let { Json.encodeToString(it) }) }
+    val video = remember(selectedVideo) { selectedVideo?.let { Json.decodeFromString<Video>(it) } }
+    var selectedProfile by rememberSaveable { mutableStateOf<String?>(null) }
+    var profileReturnVideoId by rememberSaveable { mutableStateOf<String?>(null) }
+    val profile = remember(selectedProfile) { selectedProfile?.let { Json.decodeFromString<Creator>(it) } }
+    val mySubpage = destination == Destination.My && myPage != MyPage.Account
+    val showNavigation = !searching && profile == null && !mySubpage
+    val activeLibraryKind = when {
+        searching || profile != null || (video != null && !minimized) || inPictureInPicture -> null
+        destination != Destination.My -> null
+        myPage == MyPage.Favorites -> "Favorites"
+        myPage == MyPage.WatchLater -> "WatchLater"
+        else -> null
+    }
+    val creator = video?.let {
+        if (it.isLive) CreatorPresentation(creator = it.creator?.takeIf(Creator::isValid))
+        else rememberCreator(it, enabled = !minimized && !inPictureInPicture)
+    }
+    LaunchedEffect(profile, creator?.creator, video?.id, minimized, inPictureInPicture) {
+        when {
+            inPictureInPicture -> model.clearCreator()
+            video != null && !minimized -> model.selectCreator(creator?.creator)
+            profile != null -> model.selectCreator(profile)
+            else -> model.clearCreator()
+        }
+    }
+    LaunchedEffect(video?.id, minimized, inPictureInPicture, account.revision) {
+        model.selectVideoActions(video?.takeIf { !it.isLive && !minimized && !inPictureInPicture })
+    }
+    LaunchedEffect(activeLibraryKind, account.revision) {
+        model.selectRemoteLibrary(activeLibraryKind)
+    }
+    val activeActionsVideo by rememberUpdatedState(video?.takeIf { !it.isLive && !minimized && !inPictureInPicture })
+    val showingLiveFeed by rememberUpdatedState(destination == Destination.Home && homeLive && !searching && profile == null && (video == null || minimized))
+    val resumedLibraryKind by rememberUpdatedState(activeLibraryKind)
+    DisposableEffect(model, actionLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> { model.cancelVideoActions(); model.cancelRemoteLibrary(); model.cancelLive() }
+                Lifecycle.Event.ON_START -> {
+                    activeActionsVideo?.let(model::refreshVideoActions)
+                    if (resumedLibraryKind != null) model.refreshRemoteLibrary()
+                    if (showingLiveFeed) model.resumeLive()
+                }
+                else -> Unit
+            }
+        }
+        actionLifecycle.addObserver(observer)
+        onDispose { actionLifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(actionFeedback) {
+        actionFeedback?.takeIf { !it.requiresLogin }?.let {
+            actionSnackbar.showSnackbar(it.message)
+            model.dismissFeedback()
+        }
+    }
+    DisposableEffect(model) { onDispose {
+        model.clearCreator(); model.selectVideoActions(null); model.selectRemoteLibrary(null); model.cancelLive()
+    } }
+    val openVideo: (Video) -> Unit = {
+        translationModel.cancelPending()
+        profileReturnVideoId = null
+        selectedVideo = Json.encodeToString(it)
+        minimized = false
+    }
+    val openLive: (LiveProgram) -> Unit = { program ->
+        openVideo(program.toPlaybackItem())
+    }
+    val searchLive: (String) -> Unit = { input ->
+        val id = parseLiveProgramId(input)
+        if (id == null) model.searchLive(input)
+        else openLive(LiveProgram(id = id, title = id))
+    }
+    val openCreator: (Creator) -> Unit = {
+        if (it.isValid) {
+            translationModel.cancelPending()
+            profileReturnVideoId = video?.takeIf { !minimized }?.id
+            selectedProfile = Json.encodeToString(it)
+            minimized = video != null
+        }
+    }
+    val closeCreator: () -> Unit = {
+        translationModel.cancelPending()
+        selectedProfile = null
+        if (video != null && video.id == profileReturnVideoId) minimized = false
+        profileReturnVideoId = null
+    }
+    val navigate: (Destination) -> Unit = { target ->
+        translationModel.cancelPending()
+        selectedProfile = null
+        profileReturnVideoId = null
+        searching = false
+        destination = target
+        myPage = MyPage.Account
+    }
+    LaunchedEffect(settings.autoTranslate) {
+        if (!settings.autoTranslate) translationModel.cancelPending()
+    }
+    BackHandler((video == null || minimized) && (profile != null || searching || destination != Destination.Home)) {
+        when {
+            profile != null -> closeCreator()
+            searching -> searching = false
+            mySubpage -> myPage = MyPage.Account
+            else -> navigate(Destination.Home)
+        }
+    }
+    LaunchedEffect(destination, myPage, homeLive, searching, video?.id, minimized, profile?.key) {
+        model.activatePage(when {
+            video != null && !minimized -> "Overlay"
+            profile != null -> "Creator"
+            searching -> "Search"
+            destination == Destination.Home && homeLive -> "Live"
+            destination == Destination.My -> if (myPage == MyPage.Account) "My" else myPage.name
+            else -> destination.name
+        })
+    }
+    NicoTheme(settings) {
+        val view = LocalView.current
+        val isLight = MaterialTheme.colorScheme.background.red > 0.5f
+        SideEffect {
+            (view.context as? Activity)?.window?.let {
+                WindowCompat.getInsetsController(it, view).apply {
+                    isAppearanceLightStatusBars = isLight && (video == null || minimized)
+                    isAppearanceLightNavigationBars = isLight
+                }
+            }
+        }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            BoxWithConstraints {
+                val expanded = maxWidth >= 840.dp
+                val mini = video != null && minimized && !inPictureInPicture
+                val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                val navigationHeight = with(LocalDensity.current) { bottomNavigationHeight.toDp() }
+                if (video == null || mini) {
+                    Row(Modifier.fillMaxSize()) {
+                        if (expanded && showNavigation) NavigationRail(Modifier.fillMaxHeight(), containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                            Spacer(Modifier.height(24.dp))
+                            Image(painterResource(R.drawable.niconeko_logo), stringResource(R.string.app_name),
+                                Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)))
+                            Spacer(Modifier.height(40.dp))
+                            Destination.entries.forEach { target ->
+                                NavigationRailItem(destination == target, { navigate(target) },
+                                    icon = { NicoIcon(target.symbol) }, label = { Text(target.label) })
+                            }
+                        }
+                        Scaffold(
+                            modifier = Modifier.weight(1f),
+                            containerColor = MaterialTheme.colorScheme.background,
+                            bottomBar = {
+                                Column {
+                                if (mini) Spacer(Modifier.height(72.dp))
+                                if (!expanded && showNavigation) NavigationBar(
+                                    modifier = Modifier.onSizeChanged { bottomNavigationHeight = it.height },
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                ) {
+                                    Destination.entries.forEach { target ->
+                                        NavigationBarItem(destination == target, { navigate(target) },
+                                            icon = { NicoIcon(target.symbol) }, label = { Text(target.label) })
+                                    }
+                                } else if (mini) Spacer(Modifier.height(systemBottom))
+                                }
+                            },
+                        ) { insets ->
+                            Box(Modifier.padding(insets)) {
+                                stateHolder.SaveableStateProvider(profile?.let { "Creator:${it.key}" }
+                                    ?: if (searching) "Search" else if (destination == Destination.My) "My:${myPage.name}" else destination.name) {
+                                    when {
+                                        profile != null -> CreatorProfileScreen(profile, settings, translationModel, favorites, watchLater,
+                                            onBack = closeCreator, onOpen = openVideo,
+                                            onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
+                                            follow = follow, onToggleFollow = model::toggleFollow,
+                                            onRefreshFollow = model::refreshFollow, onLogin = { showLogin = true })
+                                        searching || destination == Destination.Home -> {
+                                            Column(Modifier.fillMaxSize()) {
+                                            if (!searching) HomeHeader(homeLive,
+                                                onVideo = { translationModel.cancelPending(); homeLive = false },
+                                                onLive = { translationModel.cancelPending(); homeLive = true },
+                                                onAccount = { showAccountSheet = true }, avatarUrl = account.profile?.avatarUrl)
+                                            if (!searching && homeLive) LiveBrowseScreen(liveFeed, settings, translationModel,
+                                                onRefresh = model::refreshLive, onLoadMore = model::loadMoreLive,
+                                                onSearch = searchLive, onOpen = openLive)
+                                            else
+                                            FeedScreen(
+                                                searchMode = searching, feed = if (searching) searchFeed else homeFeed,
+                                                favorites = favorites, onSearch = model::search,
+                                                onSearchAll = model::searchAll,
+                                                onCategory = if (searching) model::selectSearchCategory else model::selectCategory,
+                                                onSort = if (searching) model::selectSearchSort else model::selectSort,
+                                                onRefresh = if (searching) model::refreshSearch else model::refresh,
+                                                onLoadMore = if (searching) model::loadMoreSearch else model::loadMore,
+                                                onOpen = openVideo, onSave = model::toggleFavorite,
+                                                onGoSearch = { searching = true },
+                                                settings = settings, translationModel = translationModel,
+                                                watchLater = watchLater, onQueue = model::toggleWatchLater,
+                                                searches = searchHistory, onClearSearches = model::clearSearchHistory,
+                                                gridState = if (searching) searchGrid else homeGrid,
+                                                onBack = { searching = false },
+                                                genres = genres, onRetryGenres = model::refreshGenres,
+                                            )
+                                            }
+                                        }
+                                        destination == Destination.My && myPage == MyPage.Settings -> SettingsScreen(settings,
+                                            model::setThemeMode, model::setDynamicColor, model::setAutoTranslate,
+                                            model::setCompactCards, translationModel::clearCache, clearingTranslations,
+                                            onBack = { myPage = MyPage.Account })
+                                        destination == Destination.My && myPage != MyPage.Account -> AccountLibraryScreen(
+                                            kind = myPage.name, state = remoteLibrary,
+                                            account = account, settings = settings, translationModel = translationModel,
+                                            favorites = favorites, watchLater = watchLater,
+                                            onBack = { myPage = MyPage.Account }, onLogin = { showLogin = true },
+                                            onRefresh = model::refreshRemoteLibrary, onLoadMore = model::loadMoreRemoteLibrary,
+                                            onSelectList = model::selectLibraryList, onOpen = openVideo,
+                                            onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
+                                            onDeleteList = model::deleteFavoriteList,
+                                        )
+                                        destination == Destination.My -> MyAccountScreen(account,
+                                            onLogin = { showLogin = true }, onLogout = model::logout,
+                                            onFavorites = { myPage = MyPage.Favorites },
+                                            onWatchLater = { myPage = MyPage.WatchLater },
+                                            onSettings = { myPage = MyPage.Settings })
+                                        destination == Destination.Ranking -> RankingScreen(model, settings, translationModel, favorites, watchLater, openVideo,
+                                            onSearch = { searching = true })
+                                        destination == Destination.Activity -> ActivityScreen(model, settings, translationModel, favorites, watchLater, openVideo,
+                                            onLogin = { showLogin = true }, onSearch = { searching = true }, onOpenCreator = openCreator)
+
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (video != null) {
+                    // Keep this call site alive when the detail shrinks; the PlayerView never moves owners.
+                    VideoDetailScreen(video, favorites.any { it.id == video.id },
+                        modifier = if (mini) Modifier.align(Alignment.BottomEnd)
+                            .padding(start = if (expanded && showNavigation) 80.dp else 0.dp,
+                                bottom = if (!expanded && showNavigation) maxOf(navigationHeight, systemBottom + 80.dp) else systemBottom)
+                            .fillMaxWidth().height(72.dp) else Modifier.fillMaxSize(),
+                        minimized = mini,
+                        onExpand = { minimized = false },
+                        onCloseMini = { PlaybackService.stopPlayback(context); selectedVideo = null; minimized = false },
+                        onBack = { minimized = true },
+                        onHome = { minimized = true; navigate(Destination.Home) },
+                        onToggleFavorite = { model.toggleFavorite(video) },
+                        actionState = videoActions[video.id],
+                        onToggleLike = { model.toggleLike(video) },
+                        onRefreshActions = { model.refreshVideoActions(video) },
+                        onPlaybackStarted = { model.recordWatch(video) },
+                        translationModel = translationModel, autoTranslate = settings.autoTranslate,
+                        isWatchLater = watchLater.any { it.id == video.id },
+                        onToggleWatchLater = { model.toggleWatchLater(video) },
+                        sessionCookie = model.sessionCookie(),
+                        retainExistingSession = video.id == restoredVideoId && account.revision == 0L,
+                        creator = creator ?: CreatorPresentation(), follow = follow,
+                        onToggleFollow = model::toggleFollow, onRefreshFollow = model::refreshFollow,
+                        onLogin = { showLogin = true },
+                        onOpenCreator = openCreator,
+                        onLiveMetadata = { updated ->
+                            val current = selectedVideo?.let { Json.decodeFromString<Video>(it) }
+                            if (current != null && current.id == updated.id && current.isLive) {
+                                selectedVideo = Json.encodeToString(updated)
+                            }
+                        },
+                        onTagClick = { tag ->
+                            selectedProfile = null
+                            profileReturnVideoId = null
+                            minimized = true
+                            searching = true
+                            model.searchAll(tag)
+                        })
+                }
+                if (!inPictureInPicture) SnackbarHost(actionSnackbar,
+                    Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp,
+                        bottom = if (video == null || mini) maxOf(navigationHeight, systemBottom) + 16.dp else 16.dp))
+            }
+        }
+        if (showAccountSheet) ProfileSheet(account, { showAccountSheet = false },
+            { showAccountSheet = false; showLogin = true }, model::logout)
+        if (showLogin) AccountDialog(account, model::login, { showLogin = false }, model::cancelLogin)
+        favoriteDialog?.let { picker ->
+            FavoritePickerSheet(picker, model::toggleFavoriteList, model::createFavoriteList,
+                onDeleteList = model::deleteFavoriteList,
+                onRetry = { model.toggleFavorite(picker.video) }, onDismiss = model::dismissFavoriteDialog)
+        }
+        actionFeedback?.takeIf { it.requiresLogin }?.let { feedback ->
+            VideoActionLoginDialog(feedback,
+                onLogin = { model.dismissFeedback(); model.dismissFavoriteDialog(); showLogin = true },
+                onDismiss = model::dismissFeedback)
+        }
+    }
+}
+
+@Composable
+private fun HomeHeader(live: Boolean, onVideo: () -> Unit, onLive: () -> Unit,
+    onAccount: () -> Unit, avatarUrl: String?) {
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Image(painterResource(R.drawable.niconeko_logo), stringResource(R.string.app_name),
+                Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)))
+            Text(stringResource(R.string.app_name), fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            AccountAvatar(avatarUrl, onAccount)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            FilterChip(selected = !live, onClick = onVideo, label = { Text("视频") })
+            FilterChip(selected = live, onClick = onLive, label = { Text("直播") })
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FeedScreen(
+    searchMode: Boolean, feed: FeedState, favorites: List<Video>,
+    onSearch: (String) -> Unit, onCategory: (String) -> Unit, onSort: (VideoSort) -> Unit,
+    onRefresh: () -> Unit, onLoadMore: () -> Unit, onOpen: (Video) -> Unit,
+    onSave: (Video) -> Unit, onGoSearch: () -> Unit,
+    onSearchAll: (String) -> Unit, settings: AppSettings, translationModel: TranslationViewModel,
+    watchLater: List<Video>, onQueue: (Video) -> Unit, searches: List<String>, onClearSearches: () -> Unit,
+    gridState: LazyGridState,
+    onBack: () -> Unit,
+    genres: GenresState, onRetryGenres: () -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf(feed.query) }
+    var sortMenu by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    var previousSelection by rememberSaveable { mutableStateOf("${feed.query}|${feed.category}|${feed.sort}") }
+    LaunchedEffect(feed.query, feed.category, feed.sort) {
+        val selection = "${feed.query}|${feed.category}|${feed.sort}"
+        if (selection != previousSelection) { previousSelection = selection; gridState.scrollToItem(0) }
+    }
+    var lastSyncedQuery by rememberSaveable { mutableStateOf(feed.query) }
+    LaunchedEffect(feed.query) {
+        if (feed.query != lastSyncedQuery) { query = feed.query; lastSyncedQuery = feed.query }
+    }
+    val savedIds = remember(favorites) { favorites.map { it.id }.toSet() }
+    val queuedIds = remember(watchLater) { watchLater.map { it.id }.toSet() }
+    LaunchedEffect(gridState, feed.videos.size, feed.hasMore, feed.loading, feed.loadingMore, feed.error) {
+        if (feed.hasMore && !feed.loading && !feed.loadingMore && feed.error == null) {
+            snapshotFlow {
+                val layout = gridState.layoutInfo
+                layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 4 } == true
+            }.distinctUntilChanged().collect { nearEnd -> if (nearEnd) onLoadMore() }
+        }
+    }
+    PullToRefreshBox(isRefreshing = feed.loading, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+    LazyVerticalGrid(columns = GridCells.Adaptive(if (settings.compactCards) 150.dp else 300.dp), state = gridState,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (searchMode) item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (searchMode) IconButton(onClick = onBack) { NicoIcon(NicoSymbol.Back, "返回") }
+                Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                    Image(painterResource(R.drawable.niconeko_logo), stringResource(R.string.app_name),
+                        Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.app_name), fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleLarge)
+                    if (searchMode) Text("搜索你喜欢的作品", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            if (searchMode) {
+                NicoSearchField(query, { query = it }, "搜索视频、标题或日文标签", onSearch)
+            } else {
+                Surface(onClick = onGoSearch, shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        NicoIcon(NicoSymbol.Search)
+                        Text("发现下一个喜欢的视频", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        if (searchMode && searches.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("搜索历史", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClearSearches) { Text("清空") }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(searches) { term ->
+                        SuggestionChip(onClick = { query = term; onSearchAll(term); focusManager.clearFocus() }, label = {
+                            Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
+                        })
+                    }
+                }
+            }
+        }
+        if (searchMode) item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("中文找兴趣 · 点击使用对应日文关键词", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(suggestedSearchTopics) { topic ->
+                        SuggestionChip(onClick = {
+                            query = queryForTopic(topic)
+                            onSearchAll(query)
+                            focusManager.clearFocus()
+                        }, label = { Text(topic.label) })
+                    }
+                }
+            }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    AssistChip(onClick = { sortMenu = true }, label = { Text("筛选") },
+                        leadingIcon = { NicoIcon(NicoSymbol.Tune, modifier = Modifier.size(18.dp)) })
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        VideoSort.entries.forEach { sort ->
+                            DropdownMenuItem(text = { Text(sort.label) },
+                                trailingIcon = { if (sort == feed.sort) Text("当前", style = MaterialTheme.typography.labelSmall) },
+                                onClick = { sortMenu = false; onSort(sort) })
+                        }
+                    }
+                }
+                LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { FilterChip(feed.category == "全部", { onCategory("全部") }, label = { Text("全部") }) }
+                    items(genres.items, key = { it.key }) { genre ->
+                        OfficialGenreChip(genre.label, feed.category == genre.label, settings.autoTranslate,
+                            translationModel, { onCategory(genre.label) }, showLanguageAction = searchMode)
+                    }
+                    if (genres.loading) item { Text("分区加载中…", Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium) }
+                    if (genres.error != null) item { TextButton(onClick = onRetryGenres) { Text("分区加载失败 · 重试") } }
+                }
+            }
+        }
+        if (searchMode && feed.query.isNotBlank()) item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("搜索结果", style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold)
+                    Text("“${feed.query}” · ${compactCount(feed.totalCount.toLong())} 个结果",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = { query = ""; onSearch("") }) { NicoIcon(NicoSymbol.Close, "清除搜索") }
+            }
+        }
+        if (feed.loading) item(span = { GridItemSpan(maxLineSpan) }) {
+            Box(Modifier.fillMaxWidth().padding(60.dp), contentAlignment = Alignment.Center) {
+                Text("正在寻找好作品…", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (!feed.loading && feed.videos.isEmpty() && feed.error == null) item(span = { GridItemSpan(maxLineSpan) }) {
+            EmptyPanel(NicoSymbol.Search, if (searchMode && feed.query.isBlank()) "想看点什么？" else "还没有找到",
+                if (searchMode && feed.query.isBlank()) "输入关键词，或选择上方的中文兴趣词。" else "试试日文原标题，或切换到「全部」分类。")
+        }
+        items(feed.videos, key = { it.id }) { item ->
+            TranslatedVideoCard(item, item.id in savedIds, item.id in queuedIds, settings.compactCards,
+                settings.autoTranslate, translationModel, { onOpen(item) }, { onSave(item) }, { onQueue(item) })
+        }
+        if (feed.error != null) item(span = { GridItemSpan(maxLineSpan) }) {
+            EmptyPanel(NicoSymbol.Tv, "暂时无法获取视频", feed.error) {
+                Button(onClick = if (feed.videos.isEmpty()) onRefresh else onLoadMore) { Text("重试") }
+            }
+        } else if (feed.hasMore && !feed.loading) item(span = { GridItemSpan(maxLineSpan) }) {
+            Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+                FilledTonalButton(onClick = onLoadMore, enabled = !feed.loadingMore) {
+                    if (feed.loadingMore) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("再看一些")
+                }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun SettingsScreen(settings: AppSettings, onTheme: (ThemeMode) -> Unit, onDynamic: (Boolean) -> Unit,
+    onTranslate: (Boolean) -> Unit, onCompact: (Boolean) -> Unit, onClearTranslations: () -> Unit,
+    clearingTranslations: Boolean, onBack: () -> Unit) {
+    var showThemePicker by rememberSaveable { mutableStateOf(false) }
+    val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = onBack) { NicoIcon(NicoSymbol.Back, "返回我的") }
+            Text("设置", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(vertical = 8.dp))
+        }
+        SettingsSection("外观") {
+            SettingsRow(NicoSymbol.Tune, "主题", "选择应用的明暗风格",
+                Modifier.clickable { showThemePicker = true }) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(settings.themeMode.label, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(18.dp))
+                }
+            }
+            HorizontalDivider(Modifier.padding(start = 56.dp))
+            SettingsRow(NicoSymbol.Spark, "壁纸取色",
+                if (supportsDynamicColor) "跟随系统壁纸的配色" else "需要 Android 12 或更高版本",
+                Modifier.toggleable(value = supportsDynamicColor && settings.dynamicColor, enabled = supportsDynamicColor,
+                    role = Role.Switch, onValueChange = onDynamic)) {
+                Switch(checked = supportsDynamicColor && settings.dynamicColor, onCheckedChange = null,
+                    enabled = supportsDynamicColor)
+            }
+        }
+        SettingsSection("浏览") {
+            SettingsRow(NicoSymbol.Library, "紧凑视频卡片", "在同一屏幕展示更多视频",
+                Modifier.toggleable(value = settings.compactCards, role = Role.Switch, onValueChange = onCompact)) {
+                Switch(checked = settings.compactCards, onCheckedChange = null)
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsSection("翻译") {
+                SettingsRow(NicoSymbol.Comment, "自动翻译为中文", "翻译标题、简介与标签",
+                    Modifier.toggleable(value = settings.autoTranslate, role = Role.Switch, onValueChange = onTranslate)) {
+                    Switch(checked = settings.autoTranslate, onCheckedChange = null)
+                }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(NicoSymbol.Refresh, if (clearingTranslations) "正在清除缓存…" else "清除翻译缓存",
+                    if (clearingTranslations) "请稍候" else "删除本机保存的译文",
+                    Modifier.clickable(enabled = !clearingTranslations, onClick = onClearTranslations)) {
+                    if (clearingTranslations) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(18.dp))
+                }
+            }
+            Text("需要翻译的公开文本将发送至 Bilibili，译文可能存在误译。",
+                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsSection("关于") {
+                SettingsRow(NicoSymbol.Tv, stringResource(R.string.app_name), "非官方 Niconico 客户端",
+                    leading = { ApplicationIcon(Modifier.size(36.dp)) }) {
+                    Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Text("观看历史与偏好保存在本机；账号收藏和稍后再看直接同步 Niconico。",
+                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (showThemePicker) AlertDialog(onDismissRequest = { showThemePicker = false },
+        title = { Text("主题") },
+        text = {
+            Column(Modifier.selectableGroup()) {
+                ThemeMode.entries.forEach { mode ->
+                    Row(Modifier.fillMaxWidth().selectable(selected = settings.themeMode == mode,
+                        role = Role.RadioButton, onClick = { onTheme(mode); showThemePicker = false })
+                        .padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        RadioButton(selected = settings.themeMode == mode, onClick = null)
+                        Text(mode.label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showThemePicker = false }) { Text("取消") } })
+}
+
+@Composable
+private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary)
+        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.fillMaxWidth(), content = content)
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(symbol: NicoSymbol, title: String, summary: String, modifier: Modifier = Modifier,
+    leading: @Composable () -> Unit = { NicoIcon(symbol, modifier = Modifier.size(24.dp)) },
+    trailing: @Composable () -> Unit) {
+    Row(modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        leading()
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun ApplicationIcon(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val icon = remember(context) {
+        context.applicationInfo.loadIcon(context.packageManager).toBitmap(192, 192).asImageBitmap()
+    }
+    Image(icon, contentDescription = stringResource(R.string.app_name), modifier = modifier)
+}

@@ -1,0 +1,146 @@
+package io.ericlee.niconeko.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.ericlee.niconeko.ui.translation.TranslationViewModel
+import io.ericlee.niconeko.ui.creator.creatorName
+import io.ericlee.niconeko.ui.creator.rememberCreator
+import kotlinx.coroutines.delay
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import io.ericlee.niconeko.data.Video
+import java.util.Locale
+
+fun compactCount(value: Long): String = when {
+    value >= 100_000_000 -> String.format(Locale.ROOT, "%.1f亿", value / 100_000_000.0)
+    value >= 10_000 -> String.format(Locale.ROOT, "%.1f万", value / 10_000.0)
+    else -> value.toString()
+}
+
+private fun duration(seconds: Int): String = if (seconds >= 3600) {
+    String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds % 3600 / 60, seconds % 60)
+} else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
+
+@Composable
+fun TranslatedVideoCard(
+    video: Video, saved: Boolean, queued: Boolean, compact: Boolean, autoTranslate: Boolean,
+    translationModel: TranslationViewModel, onOpen: () -> Unit, onSave: () -> Unit, onQueue: () -> Unit,
+) {
+    val translated by remember(video.title, translationModel) {
+        translationModel.stateFor(video.title)
+    }.collectAsStateWithLifecycle()
+    val creator = rememberCreator(video, waitMillis = 350)
+    LaunchedEffect(video.title, autoTranslate) {
+        if (autoTranslate) {
+            delay(500) // Flinging past a card should not enqueue work.
+            translationModel.translate(video.title)
+        }
+    }
+    VideoCard(video, saved, onOpen, onSave, queued, onQueue, compact,
+        title = if (autoTranslate) translated?.translated ?: video.title else video.title,
+        authorName = video.creatorName(creator.creator).ifBlank {
+            when {
+                creator.loading -> "UP 主加载中…"
+                creator.error != null -> "UP 主信息加载失败"
+                else -> "暂无 UP 主信息"
+            }
+        }, onRetryCreator = creator.retry.takeIf { creator.error != null })
+}
+
+@Composable
+fun VideoCard(
+    video: Video, saved: Boolean, onOpen: () -> Unit, onSave: () -> Unit,
+    queued: Boolean = false, onQueue: () -> Unit = {}, compact: Boolean = false,
+    title: String = video.title,
+    authorName: String = video.creatorName(),
+    onRetryCreator: (() -> Unit)? = null,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Card(onClick = onOpen, shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp))) {
+            VideoThumbnail(video.thumbnailUrl, Modifier.fillMaxSize())
+            Surface(color = Color(0xCC17131D), contentColor = Color.White, shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp)) {
+                Text(duration(video.durationSeconds), style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp))
+            }
+            if (queued) Surface(color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(6.dp), modifier = Modifier.align(Alignment.TopStart).padding(7.dp)) {
+                Text("稍后再看", style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
+            }
+        }
+        Text(title, style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp))
+        Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (authorName.isNotBlank()) Text(authorName,
+                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (video.countsKnown) Text("${compactCount(video.viewCount)} 播放 · ${compactCount(video.commentCount)} 弹幕",
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (video.publishedAt.isNotBlank()) Text(video.publishedAt.take(10), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Box {
+                IconButton(onClick = { menu = true }) { NicoIcon(NicoSymbol.MoreVertical, "视频选项", Modifier.size(18.dp)) }
+                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    if (onRetryCreator != null) DropdownMenuItem(text = { Text("重试 UP 主信息") },
+                        onClick = { menu = false; onRetryCreator() })
+                    DropdownMenuItem(text = { Text(if (saved) "管理收藏" else "收藏视频") },
+                        onClick = { menu = false; onSave() })
+                    DropdownMenuItem(text = { Text(if (queued) "移出稍后再看" else "稍后再看") },
+                        onClick = { menu = false; onQueue() })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun VideoThumbnail(url: String, modifier: Modifier = Modifier) {
+    var loaded by remember(url) { mutableStateOf(false) }
+    Box(modifier.background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+        if (!loaded) {
+            NicoIcon(NicoSymbol.Tv, modifier = Modifier.size(40.dp))
+        }
+        if (url.isNotBlank()) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
+            )
+        }
+    }
+}
+
+@Composable
+fun EmptyPanel(symbol: NicoSymbol, title: String, subtitle: String, action: (@Composable () -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 44.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+            NicoIcon(symbol, modifier = Modifier.padding(22.dp).size(32.dp))
+        }
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        action?.invoke()
+    }
+}

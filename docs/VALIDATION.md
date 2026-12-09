@@ -1,0 +1,361 @@
+# 验证记录
+
+日期：2026-12-08。
+
+## 真实接口
+
+无账号、无用户会话 Cookie，使用应用 User-Agent 进行请求。
+
+| 路径 | 结果 |
+| --- | --- |
+| Snapshot 最近 7 天 / 日文关键词搜索 | HTTP 200，正确返回视频与分页元数据 |
+| `www.nicovideo.jp/api/watch/v3_guest/sm9` | HTTP 200，访客媒体信息 |
+| `nvapi.nicovideo.jp/v1/watch/sm9/access-rights/hls` | HTTP 201，多码率 HLS 授权 |
+| HLS master、video playlist、audio playlist | HTTP 200 |
+| AES-128 密钥 / 视频分片 / 音频分片 | HTTP 200；16 / 250976 / 68624 字节 |
+| `public.nvcomment.nicovideo.jp/v1/threads` | HTTP 200，953 条评论 |
+
+没有在仓库保留访问凭证、签名播放地址、密钥或媒体文件。
+
+## 0.1.1 播放 406 修复
+
+首版将 `Accept: application/json` 同时用于游客视频信息和播放授权。2026-12-08 对 `sm9`、`sm8628149` 做单变量实测：游客信息使用此请求头均返回 HTTP 406 / HTML；仅将其改为 `Accept: */*`，均返回 HTTP 200 / JSON。后续 HLS 授权保留 `Accept: application/json`，均返回 201，HLS master 均返回 200。
+
+0.1.1 按接口分别指定 Accept，并让非 JSON 错误显示失败阶段与 HTTP 状态码。新增回归检查锁定这两类请求头及 HTML 406 的中文提示。此前接口探测与 APK 的 Accept 请求头没有完全对齐，导致首版测试未覆盖此问题。
+
+## 0.2.0 翻译与交互改进
+
+Bilibili Index-Translate 公网服务使用 `Index-Translate-35B-A3B`，无账号/key。除精确请求头与JSON的HTTP 200复测外，直接实例化应用编译生成的 `TranslationRepository`（同一 OkHttp 实现）对 sm9 的真实标题与简介测试：标题「新・豪血寺一族 - 烦恼解放 - 出发吧！阴阳师」约 1.24 秒；简介「出发吧！阴阳师（完整版）」约 0.92 秒。此为本次网络条件下单次实测，不代表所有请求延迟。
+
+新增测试覆盖翻译协议与缓存、去重、取消、空/截断输出、URL/Unicode/段落、限流和缓存恢复；稍后再看与搜索历史持久化；播放器手势位置/音量/亮度的边界运算。自动翻译开启时读取可见公开文本，失败显示原文与重试入口。清理缓存与新请求通过队列屏障协调，避免异步清空覆盖新请求。
+
+## 0.2.0 自动检查（历史记录）
+
+使用临时 Termux JDK 21、SDK 37.1、Gradle 9.7 和原生 ARM64 aapt2，在本机实际执行：
+
+```sh
+./gradlew testDebugUnitTest assembleDebug lintDebug
+```
+
+- Kotlin / Java 源码编译通过，Android 资源链接通过。
+- 8 个测试套件、40 个测试全部通过；无失败、错误或跳过。覆盖搜索请求参数、空/异常数据、分页去重、旧请求取消、本地收藏与历史、弹幕解析、播放权限错误与临时 Cookie。
+- Android Lint：0 错误，20 条建议，涉及依赖升级、Modifier 顺序、KTX、备份规则等；没有隐藏或关闭检查。
+- `assembleDebug` 成功；产物：`app/build/outputs/apk/debug/app-debug.apk`，18,243,452 字节（17.40 MiB）。
+- aapt2 核对：包名 当时的应用安装标识，版本 `0.2.0`，minSdk 26，targetSdk 37。
+- APK SHA-256：`4a9d91f9604bb8f7e0b28f3e9b79f9c3fec410e4236b78169b1618999dff4131`。
+
+完整测试报告在 `app/build/reports/tests/testDebugUnitTest/index.html`，Lint 报告在 `app/build/reports/lint-results-debug.html`。编译使用的临时 JDK/SDK、构建缓存及网络环境证书在仓库外，未修改项目的 TLS 验证行为。GitHub Actions 工作流已配置但尚未远程运行。
+
+## 0.3.0 登录、导航、官方分区与播放器
+
+2026-12-08 本轮完成，底栏为首页 / 排行榜 / 动态 / 媒体库，搜索只保留顶部入口；首页继续观看和搜索栏保留，右上角头像替代刷新按钮，头像打开账号弹层与设置入口，刷新使用下拉。参考 PiliPala 官方仓库的主导航、首页与播放器源码重新组织详情和控制栏；没有复制其源码或加入虚假的点赞、投币、下载操作。
+
+登录采用官方 `user_session` Cookie 验证后导入，Keystore AES/GCM 本地加密；取消、替换、退出都阻止旧请求提交。游客与账号分别走真实 `v3_guest` / `v3` 播放接口。HLS 主列表、子列表、分片、密钥共用一个临时 CookieJar，离开播放器释放资源。新的弹幕列表使用已加载真实评论，时间跳转不强制恢复播放。
+
+真实接口验证（无有效账号凭据）：
+
+| 对象 | 本轮实际结果 |
+| --- | --- |
+| 官方排行榜网页 BFF | 五种周期均 HTTP 200，返回真实视频和分页；官方返回 23 个启用分类 |
+| 官方普通分区 `/v2/genres` | HTTP 200，16 个真实 key/原文 label |
+| Snapshot `filters[genre.keyword][0]` | ゲーム / 音楽・サウンド / 技術・工作均 HTTP 200，返回 genre 与过滤原文一致 |
+| 官方账号验证 `/api/public/v2/user.json` | 无 Cookie 返回 400；明确无效测试 Cookie 返回 401 / NEED_LOGIN |
+| 关注动态 `/v1/activities/followings/video` | 无 Cookie 返回 401 / unauthorized |
+| 账号视频信息 `v3/sm9` | 无有效账号返回 400 / UNAUTHORIZED；游客 `v3_guest/sm9` 返回 200 |
+
+分区目录与排行榜分类分别使用各自官方标识，Index-Translate 只改变显示文本；译文不用于请求，失败保留原文。动态接口没有计数，相关卡片、详情和收藏后的媒体库均不显示未知计数。
+
+额外使用最终编译 `classes.jar` 直接实例化生产仓库（与 APK 相同 Kotlin/OkHttp 实现、默认客户端、无 Cookie）进行 JVM 联网探针：
+
+- `CommunityRepository.ranking(Daily, 1, ALL_KEY)` 成功返回総合 96 个视频、23 个分区、下一页 2（单次约 3760ms）。
+- `GenresRepository.load()` 成功返回 16 个官方分区。
+- `TranslationRepository.translate()` 实际返回「音楽・サウンド → 音乐・音效」「技術・工作 → 技术・工作」。这是服务实际输出，未手写替换译文。
+
+只获取排行榜第一页，探针与短期翻译缓存位于仓库外，未保存凭据或签名地址。这些 JVM 网络验证仍不等同 Android 真机界面/播放验收。
+
+协议细节、固定源码引用和探测边界见 [账号](ACCOUNT_PROTOCOL.md)、[官方分区](GENRES_PROTOCOL.md)、[排行榜与动态](COMMUNITY_PROTOCOL.md)。以上成功只证明对应接口与无凭据分支；没有成功登录某个真实账号，也没有完成账号动态、登录播放、Android Keystore 设备路径的端到端验收。
+
+本轮实际执行（使用仓库外的 Termux JDK 21 / SDK 37.1 / 原生 ARM64 aapt2）：
+
+```sh
+./gradlew testDebugUnitTest lintDebug assembleDebug
+```
+
+- 最终三个任务全部成功；14 个测试套件、80 个测试通过，0 失败、0 错误、0 跳过。
+- 新覆盖账号协议/加密持久化/取消/域限制、排行榜分类与分页、动态失效及迟到响应、官方分区原文过滤、登录/游客播放与 Cookie 隔离。模拟响应的单测通过不代表真账号联网通过。
+- Lint：0 错误 / 0 致命错误 / 20 条建议；没有禁用检查。此前一次运行中 Kotlin Lint 解析 NicoApp 时内部异常，最终对完成集成的源码重跑通过。
+- Debug APK：`app/build/outputs/apk/debug/app-debug.apk`，18,431,247 字节，版本 0.3.0 / versionCode 4；包名 当时的应用安装标识。
+- APK SHA-256：`edf0bc4134a9dded6f60896e6ed32acd70d911d571384889cda89608579fca3c`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`。
+
+## 0.3.1 Niconeko 名称与图标
+
+应用显示名称改为 **Niconeko**，桌面标签、首页、设置和无障碍名称统一读取 `app_name`。图标使用黑底奶白小电视，中央是粉色耳朵、腮红的小猫；原生 VectorDrawable 适配自适应/圆形图标，独立透明镂空版适配主题图标。首页与大屏导航同步新标识，Android 12+ 启动画面使用黑底与相同图标。
+
+- 已渲染检查彩色与单色矢量预览；[彩色预览](assets/niconeko-icon.png)、[SVG 导出](assets/niconeko-icon.svg) 来自启动图标同一套路径。
+- 实际执行 `./gradlew testDebugUnitTest lintDebug assembleDebug` 成功；80 个单测通过，0 失败/错误/跳过；Lint 0 错误、0 致命错误、20 条建议。
+- `aapt2 dump badging` 核实 APK 显示名为 `Niconeko`，版本 0.3.1 / versionCode 5，包名 当时的应用安装标识。
+- APK：`app/build/outputs/apk/debug/app-debug.apk`，18,231,459 字节；SHA-256：`8804590037cfc8de8b5fad7954641a3b7653aa74ddecc9031dfabbff88955f94`。
+- 本轮为名称与资源修改；预览和资源编译不等于不同厂商桌面、主题图标与冷启动的真机验收。
+
+## 0.3.2 播放器源码行为移植
+
+本轮对照 PiliPala 固定提交 `06f23f67ca61f22db42ebabd9b979b2c2f4fa808` 的播放器控制器、视图、详情页与设置实现，将行为移植到 Compose/Media3。逐方法对应和保留差异见 [播放器源码对照](PLAYER_PARITY.md)。
+
+- 将控件显隐、锁定、拖动预览/提交/取消、临时倍速与纵滑冷却抽为 `PlayerInteractionController`，由 `NativePlayer` 持有，跨全屏使用同一状态与同一播放器。
+- 控件按原版 3 秒计时、150ms 显隐；进度细轨与真实缓冲层分开；默认底栏改为播放/时间/比例/全屏，倍速位于顶部，画质进入更多面板。中间双击播放暂停，两侧 10 秒跳转；横滑每屏 90 秒，长按 2×，放开/取消/锁定/后台/退出恢复基础速度。
+- 移除旧 `PlayerGestures` 及其不再对应生产交互的测试，统一使用已测试的新手势计算。增加六种画面比例与持久化、八档速度、循环偏好；每次单曲循环完成也解锁显示控件。
+- 详情使用单一 Pager 同步点击与滑动，页签外固定同一播放器；唯一弹幕状态共享给顶部/页签/设置面板，设置事件消费后不会因重载重复打开。视频直接位于状态栏下，移除额外页面工具栏。
+- 后台恢复策略不恢复用户原本的暂停，焦点抑制/错误/结束不自动恢复，定时暂停和释放取消待恢复意图。PiP 使用实际视频宽高比并处理整数边界，弹层显示时禁用自动 PiP。
+
+最终实际执行 `./gradlew testDebugUnitTest lintDebug assembleDebug`：
+
+- 构建成功，16 个测试套件、96 个测试全部通过，0 失败、0 错误、0 跳过。
+- 新增 11 个交互状态机测试、5 个后台恢复策略测试和 3 个 PiP 几何/整数边界测试。通过协程虚拟时钟和 seek/速度回调检查状态转换，不只验证界面字符串。
+- Lint 0 错误、0 致命错误、21 条建议；未禁用规则。中途一次 Kotlin Lint 内部解析异常，最终对冻结后的源码完整重跑成功。
+- APK：`app/build/outputs/apk/debug/app-debug.apk`，18,531,643 字节（17.67 MiB）；版本 0.3.2 / versionCode 6，名称 Niconeko，包名 当时的应用安装标识。
+- SHA-256：`c72f4cb25bf6c362bf23576ef47eababb539e1d0c5609958b0443459572d8e31`。
+
+以上证明代码编译、JVM 行为测试与静态检查通过；未完成真机全屏重绑定、横竖屏触摸、不同屏幕密度、音频焦点和 PiP 逐项验收。该轮没有变更或重新验证登录/播放网络协议，不将控制器测试称为真实账号播放成功，也不声称所有 PiliPala 功能已经移植。
+
+## 0.3.3 全屏返回修复与卡片简化
+
+2026-12-08 根据横竖屏按钮与返回退出的反馈调整播放器所有权，并按要求简化视频卡片：
+
+- 移除卡片“中文译文”等翻译状态文案及原文切换/重试动作，保留自动翻译标题。右下角菜单只有收藏视频和稍后再看，已选时对应取消/移除；动态卡片同步清理翻译操作。
+- 详情持有唯一 `PlayerScreenController`，系统返回与播放器左上角返回共用“先退出全屏，再返回上一页”的逻辑；弹层仍先关闭自身。关闭详情后迟到的全屏操作无效。
+- 移除全屏 Dialog 分支，内联/全屏/PiP 保持同一 `NativePlayer`、`PlayerSurface`、`PlayerView` 和 ExoPlayer。全屏仅改布局与 Activity 窗口状态，退出明确回竖屏；视频尺寸加载后可纠正全屏方向。
+- 窗口的方向/系统栏在真正离开详情时恢复，模式更新不再先恢复旧方向。Lifecycle observer 与播放器释放分开，退出先解绑 PlayerView，再释放 ExoPlayer 和网络资源；保存进度读取当前倍速。
+
+实际执行 `./gradlew testDebugUnitTest lintDebug assembleDebug` 全部成功：
+
+- 17 个测试套件、100 个测试通过，0 失败、0 错误、0 跳过；新增 4 个全屏/返回状态回归用例。
+- Lint 0 错误 / 0 致命错误 / 21 条建议，未关闭检查。
+- APK：`app/build/outputs/apk/debug/app-debug.apk`，18,280,611 字节（17.43 MiB）。`aapt2 dump badging` 确认名称 Niconeko，版本 0.3.3 / versionCode 7，包名 当时的应用安装标识。
+- SHA-256：`c92c860140efc21100da74d8f481b3b497aaaa969a39c1edb4331c88b880435a`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html` 与 `app/build/reports/lint-results-debug.html`。
+
+本轮静态审计确认旧版方向恢复、跨窗口视图重建与返回状态分离的问题，但没有拿到目标应用的崩溃堆栈，不能确认某个异常就是用户遇到的根因。当前环境 Android 15 上已装应用，Termux 与目标应用 UID 不同；无 adb，系统拒绝读取跨应用退出信息，可用 logcat 中无目标应用堆栈。本轮未自动安装或完成真机切屏/返回验收；JVM 测试不代替这些设备测试。PiP 进入前等待内联布局仍需设备验证，坐标非空不保证系统旋转动画已经结束。未修改或重新验证网络协议。
+
+## 0.3.4 返回异常修复、界面精简与名称清理
+
+2026-12-08 在 0.3.3 仍反馈点击返回退出后，继续追踪页面资源释放，确认 `GuestPlaybackRepository.close()` 曾由 Compose 主线程同步调用 `connectionPool.evictAll()`。OkHttp 4.12 在调用线程关闭池中的 TLS socket，Android Conscrypt 发送 TLS 关闭通知时会执行网络检查；主线程策略因此抛出 `NetworkOnMainThreadException`。可对照 [Android Conscrypt 的 close/drainOutgoingQueue 实现](https://android.googlesource.com/platform/external/conscrypt/+/c38b3e53393cd115e0f45bcd7275496408238db3/common/src/main/java/org/conscrypt/ConscryptEngineSocket.java)。
+
+这次进行了设备运行时的最小复现，不只是 JVM 模拟：在本机 Android 15 的独立 `app_process` 中，使用与应用相同的 OkHttp 4.12，读取公开 favicon 得到 HTTP 200 和 1 个空闲 HTTPS 连接；开启真正的 `StrictMode.detectNetwork().penaltyDeathOnNetwork()`，执行旧版同步清理路径，得到：
+
+```text
+android.os.NetworkOnMainThreadException
+  android.os.StrictMode$AndroidBlockGuardPolicy.onNetwork
+  com.android.org.conscrypt.ConscryptEngineSocket.drainOutgoingQueue
+  com.android.org.conscrypt.ConscryptEngineSocket.close
+  okhttp3.internal.Util.closeQuietly
+  okhttp3.internal.connection.RealConnectionPool.evictAll
+  okhttp3.ConnectionPool.evictAll
+```
+
+修复后的实际生产 `GuestPlaybackRepository` 编译类也在同一 Android 运行时测试：公开 HTTPS 请求仍返回 200，连接池起初为 1；在相同严格策略下连续调用两次 `close()` 都正常返回，`awaitClosed()` 成功完成，空闲连接变成 0，网络线程池已关闭。
+
+- 新增 `PlaybackSessionLifetime`：关闭时立即清空临时 Cookie 并拒绝新请求，取消请求/关闭 TLS 连接池/关闭线程池在独立 IO 任务执行。任务不会因页面 Compose scope 被取消而中断，重复关闭只清理一次。
+- 探针位于仓库外 仓库外的播放器释放验证目录，没有使用登录凭据、签名播放 URL 或修改应用 TLS 校验；进程启动的临时缓存适配仅作用于探针自己的目录，不进入 APK。
+- 这证明具体网络释放异常可复现且修复路径已验证；仍未拿到用户那次退出的完整进程堆栈，也未通过自动化点击验收最终 APK 的整个返回界面、旋转和 PiP 流程，不把最小复现称为完整真机播放验收。
+
+界面按后续要求调整：
+
+- 首页去掉宣传标题和时间/排序摘要，筛选入口固定在分类标签最左侧；真实排序与分类仍可用。
+- 详情只保留简介，移除弹幕页签及简介旁弹幕控制；弹幕设置仅在播放器右上角更多菜单。视频内弹幕保留，失败可在设置面板重试。
+- 简介移除译文标记、原文切换与复制链接，标题/简介/标签仍按全局自动翻译开关显示；保留真实失败重试。
+- 账号卡分层显示头像、昵称、UID、登录状态和真实会员标记，主次操作可换行；账号弹层中的媒体库和设置改为列表入口。设置分外观/浏览/翻译/关于，主题显示当前值，旧 Android 的动态取色禁用，清除缓存有进度状态。
+- 可显示名称、工程/产物名、主题名、文档和所有请求标识统一为 Niconeko，共享 User-Agent 读取实际版本。包名、旧 SharedPreferences/Keystore 标识保持兼容，避免已有账号与本地媒体库丢失。
+
+最终实际执行 `./gradlew testDebugUnitTest lintDebug assembleDebug` 成功：
+
+- 18 个测试套件、106 个测试，0 失败/错误/跳过；包含新增关闭线程、幂等、取消、异常和仓库请求边界用例。
+- Lint 0 错误 / 0 致命错误 / 21 条建议，未禁用检查。
+- APK：`app/build/outputs/apk/debug/Niconeko-0.3.4-debug.apk`（同内容标准产物 `app-debug.apk`），19,068,506 字节（18.19 MiB）。aapt2 确认显示名 Niconeko、versionName 0.3.4、versionCode 8。
+- SHA-256：`ff86c82e51416113b628f950c1deffd3db8a8cadb7a648edb77ef3b8bd7a3728`。
+- 测试报告：`app/build/reports/tests/testDebugUnitTest/index.html`；Lint：`app/build/reports/lint-results-debug.html`。
+
+## 0.3.5 小窗、后台播放和界面整理
+
+2026-12-08：播放器返回先退出全屏，再返回收起为底部小窗；小窗有展开、暂停和关闭操作。`VideoDetailScreen`、`NativePlayer`、`PlayerSurface` 和 `AndroidView` 使用固定组合位置；缩小时只调整布局，取消未提交跳转/临时倍速、关闭弹层并恢复亮度。返回首页和点击标签可一边浏览一边播放。
+
+新增 `PlaybackService`（Media3 MediaSessionService），服务持有播放器、授权请求、临时 CookieJar、续播保存与定时暂停。应用退到后台继续播放，通过系统媒体通知控制。开始授权时先显示前台媒体通知，避免等待授权期间锁屏后无法获取 Android 15+ 音频焦点；取得播放源后交由 Media3 管理播放通知。明确关闭小窗、替换视频或停止服务会取消请求并释放资源，HLS 主列表、子列表、分片和密钥仍共享原会话 CookieJar，不打印授权信息。
+
+账号恢复尚未完成或遇到临时验证网络错误时，重挂界面复用已有会话；明确退出、账号失效、切换账号会替换凭据。同视频重新授权保留手动暂停意图；画质选择从实际播放器恢复。观看历史只在真实开始播放后写入，服务无界面时也会记录。
+
+界面：底栏媒体库改为设置，移除媒体库页面与账号弹层入口；首页去掉标题下的“首页 · 最近投稿”；头像弹层仅显示登录卡片，“已登录”在头像同行右侧绿色居中，删除卡片底部凭据保存文案。设置不再放登录卡片；关于页直接渲染应用真正的 launcher 图标。实际项目目录更名为 `projects/Niconeko`，原路径作为兼容符号链接；安装包标识与本机存储标识保持可升级。
+
+本地 Google Maven 对新增依赖返回 404。仅在仓库外的构建 init script 中为 `media3-session`、`androidx.media:media` 和 `lifecycle-service` 添加 Aliyun Google 镜像，下载相同发布版本；未修改项目默认仓库和 TLS 校验。仍使用仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 运行三个标准任务。
+
+本轮最终执行 `testDebugUnitTest lintDebug assembleDebug` 全部成功；Lint 0 错误 / 0 致命错误 / 21 条建议，未关闭检查。19 个测试套件、115 个单测，0 失败 / 错误 / 跳过。其中新增 9 项会话所有权测试，覆盖暂停重挂、替换/释放顺序、账号隔离、重载、幂等关闭、创建失败与启动恢复。
+
+- APK：`app/build/outputs/apk/debug/Niconeko-0.3.5-debug.apk`，19,000,813 字节（18.12 MiB）。
+- `aapt2 dump badging`：名称 Niconeko，versionName 0.3.5，versionCode 9，包名 当时的应用安装标识；确认前台媒体播放和唤醒权限。
+- SHA-256：`935a221b13d0a22eff03d1514bd39581bbfe036876b03117ef0101083604306c`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`。
+
+本轮未重新探测视频或登录接口；此前接口成功不代表本轮 APK 真机播放验收。系统锁屏播放、通知暂停/继续、划掉任务后续播、通知重开、等待授权时切后台、后台定时暂停、全屏返回到小窗、切换账号以及耳机/音频焦点均待设备验证。
+
+## 0.3.6 UP 主名字与账号关注
+
+2026-12-08：首页/搜索卡片增加真实 UP 主昵称；详情顶部增加头像、名字与关注按钮。Snapshot 只提供编号，应用使用公开用户资料补全；排行榜保留服务返回的 owner，旧视频与频道通过 watch 公开元数据补全。动态 actor 不直接视为视频投稿者，避免把关注操作指向错误的人。资料请求单并发、256 项有界缓存，离开可见区域取消，失败可重试，不参与播放器会话 key。
+
+关注使用 Niconico 当前账号的真实 GET / POST / DELETE 接口，不建立本机关注列表。未登录显示登录入口，状态未知先查询；请求中禁用重复操作，收到服务成功确认才更新。账号/视频切换和小窗收起取消请求，迟到响应不更新新的身份；关注变化或结果不确定时刷新动态缓存，已显示动态页同时刷新。POST/DELETE 请求体标为 one-shot，防止 OkHttp 在 HTTP 503 / Retry-After: 0 时自动重送。频道名称与头像可显示，频道关注此版暂未接入。
+
+实际联网：使用本轮编译生产 `CreatorRepository` 默认 OkHttp 客户端，普通用户身份、旧视频缺身份、地区受限频道公开资料三个用例均返回真实名字和头像；并非仅用另一个探针模拟请求。未带 Cookie 的真实关注状态查询返回 HTTP 401。没有有效账号，未执行真实关注/取消关注写入；没有完成最终 APK 的 Android 界面或登录后关注验收。详见 [UP 主资料](CREATOR_PROTOCOL.md) 与 [账号关注协议](FOLLOW_PROTOCOL.md)。
+
+本轮最终执行 `./gradlew testDebugUnitTest lintDebug assembleDebug`，三个任务全部成功（仍使用仓库外 Termux 构建环境与已有依赖镜像 init script）：
+
+- 22 个测试套件，144 项单测，0 失败 / 错误 / 跳过；新增 29 项覆盖元数据、身份兼容、缓存、关注协议、取消及迟到响应。
+- Lint：0 错误 / 0 致命错误 / 21 条建议，未禁用检查。
+- APK：`app/build/outputs/apk/debug/Niconeko-0.3.6-debug.apk`（同内容标准产物 `app-debug.apk`），19,118,029 字节（18.23 MiB）；versionName 0.3.6，versionCode 10。
+- SHA-256：`8ddf1d6c177e88f380121789301ede8cef39f3585f15dc787d940890be3ed043`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`。
+
+待设备验证：有效账号关注/取消关注、重开后的状态、动态更新、长昵称/字体缩放显示，以及播放中关注、登录、切账号和小窗/PiP 交叉操作。
+
+## 0.3.6 首页、账号卡片与动态菜单调整
+
+2026-12-08：首页筛选入口改用与分类标签一致的圆角矩形 Chip。账号卡片移除“验证登录”，将“更新登录”改为“更新Cookies”，与“退出登录”使用同排等宽的相同按钮。动态页顶部仅保留搜索，卡片的收藏和稍后再看收进右上角三点菜单，已选状态提供取消收藏和移出稍后再看。
+
+使用现有仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 和依赖镜像 init script，实际执行 `./gradlew testDebugUnitTest lintDebug assembleDebug` 成功：
+
+- Kotlin 编译和 APK 打包通过，22 个测试套件、144 项单元测试通过，0 失败 / 错误 / 跳过。
+- Lint 0 错误 / 0 致命错误 / 21 条建议。
+- APK：`app/build/outputs/apk/debug/Niconeko-0.3.6-debug.apk`（同内容标准产物 `app-debug.apk`），19,118,029 字节（18.23 MiB），版本 0.3.6 / versionCode 10。
+- SHA-256：`9f9636c5e02759f32f0120676bd905ba84403da6e4f3795ee08c3d2c17872616`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`。
+
+菜单回调、稳定卡片 key 和账号操作布局已做源码复核。真机点击菜单、字体缩放及有效账号下更新 Cookie、退出登录仍待设备验收。
+
+## 0.3.6 刷新、UP 主个人主页与画质记忆
+
+2026-12-08：主页/搜索、排行榜和动态使用一份下拉刷新动画，移除页面内重复的加载圆圈。账号头像入口仅在首页右上角显示。详情 UP 主头像/名字及有真实身份的动态作者可进入 Compose 个人主页，显示真实资料、简介、可选粉丝数与公开投稿，支持分页、打开视频、收藏/稍后再看与账号关注。进入主页将当前视频收为底部小窗，保留同一播放会话；直接返回可恢复原视频，打开另一视频后返回个人主页。
+
+画质上限保存到本机 `playback/max_video_height`，自动模式为 `0`，服务创建播放器时恢复，跨视频与重启有效。选择画质作用于当前播放器。播放设置移除“视频操作”“自动进入画中画”和“进入画中画”，清理相关视频操作弹层与帮助状态，自动进入画中画设为关闭，手动画中画从播放器工具栏进入。
+
+用户资料与投稿公开接口均返回 HTTP 200。使用编译后的生产 `CreatorProfileRepository` 默认客户端，用户 `4` 返回昵称「中の」、头像、简介与 11,212 粉丝；投稿解析得到 19 条，服务总数 19，身份全部匹配、ID 无重复。资料/投稿取消、迟到响应、分页失败重试、过滤后继续加载和页码上限均有边界处理。频道显示已知真实资料，投稿与关注暂未接入。
+
+最终使用现有仓库外 Termux 构建环境执行 `./gradlew testDebugUnitTest lintDebug assembleDebug` 全部成功：
+
+- Kotlin 编译、Android 资源链接与 APK 打包通过。
+- 25 个测试套件、167 项单测，0 失败 / 错误 / 跳过。新增 23 项覆盖画质偏好恢复/损坏值、公开主页协议、身份区分、分页、取消、迟到响应和资料独立重试。
+- Lint 0 错误 / 0 致命错误 / 21 条建议。
+- APK：`app/build/outputs/apk/debug/Niconeko-0.3.6-debug.apk`（同内容标准产物 `app-debug.apk`），19,174,270 字节（18.29 MiB），版本 0.3.6 / versionCode 10。
+- SHA-256：`0a99c5b37d4a62099cc06ad09e72fa9c5f5348a5de9a76ecff1f46e1c1b4dbbb`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`。
+
+以上包含生产公开接口解析、编译、单元测试和静态检查。最终 APK 的刷新动画、主页返回/播放小窗、字体缩放、有效账号关注，以及跨视频/重启画质和系统画中画仍待真机验收。
+
+## 0.3.7 发送弹幕、点赞与账号列表
+
+2026-12-09：底栏为首页、排行榜、动态、我的；账号卡、收藏、稍后再看与设置均在“我的”，子页返回我的，浏览账号列表时保留原播放小窗。
+
+- 详情点赞/取消点赞、官方稍后再看添加/移除、多收藏夹选择/移出及新建私密收藏夹均接真实官方接口。“我的”读取官方收藏夹与稍后再看内容，按原始服务分页加载，已删除、未公开或无有效资料的条目显示限制提示，不造卡片或播放量。旧本机收藏保留在磁盘，不冒充官方状态，不自动迁移或上传。
+- 点赞、稍后再看与收藏分别查询；某个列表无法完整读取不覆盖其他已确认的操作状态。写入得到服务确认后更新；失败或取消使状态未知，下一次操作先查询，结果不确定时刷新账号列表。账号、视频、收藏夹或页面切换会取消请求并隔离迟到响应；后台取消请求，回前台重读。
+- 播放器右上角更多菜单增加发送弹幕，默认匿名滚动弹幕。打开输入框时固定发送时刻，不修改播放、暂停或跳转意图；失败保留草稿和时刻，官方确认后回显，并与并行弹幕读取合并。切视频、切账号、小窗、PiP、后台和释放时取消发送。客户端正文限制为 75 个 Unicode 码点，不截断或翻译输入；服务端账号、视频、内容和频率限制仍有效。
+- 所有账号写入禁用自动重试、重定向和请求体重放；读取、授权凭证与最终写入都有取消检查，Cookie 仅发往官方 HTTPS 域，HLS 临时会话没有被替换。不输出签名 URL、Cookie、post key 或原始服务错误正文。
+
+最终使用仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 与既有依赖镜像 init script 执行 `./gradlew testDebugUnitTest lintDebug assembleDebug`，全部成功：
+
+- Kotlin 编译、Android 资源链接、APK 打包通过；31 个测试套件、234 项单测，0 失败 / 错误 / 跳过。新增 67 项覆盖真实端点/方法/form、官方条目编号、分页、隐藏项的已确认/未知区别、独立状态、Unicode输入、禁止重放、取消、迟到响应、账号隔离和发送时刻。
+- Lint 0 错误 / 0 致命错误 / 21 条建议，未禁用检查。
+- APK：`app/build/outputs/apk/debug/Niconeko-0.3.7-debug.apk`，19,314,699 字节（18.42 MiB），与标准 `app-debug.apk` 内容相同；aapt2 确认包名 当时的应用安装标识，versionName 0.3.7 / versionCode 11；ZIP 所有条目 CRC 校验通过。
+- SHA-256：`5107f9c489a08671b0d9b85e2e930b68bf76c3b698ff0b98d5b0d178d1b55fa2`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`。
+
+本轮真实只读探测：游客 `sm9` watch 返回 200 并给出默认 main 发送线程；未登录获取发送 post key 返回 401；未登录点赞查询、稍后再看及收藏夹目录请求均返回 401 / UNAUTHORIZED。该结果验证接口和登录限制，未执行有效账号 POST / DELETE。协议及固定源码依据见 [发送弹幕](COMMENT_PROTOCOL.md) 与 [视频账号操作](VIDEO_ACTIONS_PROTOCOL.md)。
+
+本轮没有有效个人账号，没有完成最终 APK 的真机账号写入或播放交互验收。待验证：点赞/取消、弹幕成功发送及刷新回显、多收藏夹及稍后再看在官方账号中的持久状态、会员/容量/禁言限制、输入键盘与暂停/跳转、切账号/后台/PiP取消、我的子页返回及列表小窗交互。模拟协议、单元测试、编译和只读接口成功均不能代替这些验收。
+
+## 0.3.8 原生直播、首页整理与安装标识
+
+2026-12-09：主页增加视频 / 直播切换，移除“继续观看”卡片及其 UI 引用；视频历史与续播存储逻辑保留。四项底栏仍为首页、排行榜、动态、我的，收藏、稍后再看和设置仍从我的进入。
+
+直播使用官方游客推荐和正在直播搜索，支持 lv 编号 / 官方链接输入直达、刷新、搜索分页、真实主播 / 标题和可空观看计数。自由关键词仅去除首尾空格，不改写为日文。推荐单批返回，不造下一页；搜索保留原始页号 / 总数，取消和迟到响应不覆盖当前结果。
+
+原生观看经 HTTP 获取实际节目元数据、WSS 取得观看席位与 HLS 地址，再交给现有 Media3 媒体服务。HTTP、观看连接和 HLS 主列表 / 子列表 / 分片 / 密钥共享同一临时 CookieJar；收到席位间隔定时保活，ping 回复 pong；终止、断线、权限错误、请求取消和关闭会释放观看连接，不记录签名或授权 Cookie。结束先于授权时不会被迟到流地址恢复成成功。
+
+直播复用同一播放器的小窗、全屏、后台媒体通知、定时暂停和画中画，固定正常速度、关闭视频续播进度与循环；暂停、回到直播、亮度 / 音量及画面比例可用。回到直播只定位到当前默认直播位置，不把暂停改为播放。直播手势、进度条和 MediaSession 控制器均限制视频跳转 / 倍速 / 循环命令；直播不调用视频点赞 / 收藏 / 稍后再看 / 发弹幕接口。直播弹幕与时光机回放暂未接入，界面有明确说明。
+
+源码 namespace、Kotlin package、目录、安装包标识和本机存储名称统一为 `io.ericlee.niconeko` / Niconeko，旧工程标识已从当前源码和构建配置清理。按用户指定，新标识作为独立应用安装；旧应用的本机数据仍保留在旧应用，不能自动继承 Cookie、历史和偏好；官方账号收藏 / 稍后再看可重新登录后读取。历史验证段落保留当时结果，但不再列出旧安装标识，避免误认为是当前标识。
+
+实际使用仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 与既有依赖镜像 init script，执行 `clean testDebugUnitTest lintDebug assembleDebug`，全部成功：
+
+- Kotlin 编译、Android 资源链接、APK 打包通过；35 个测试套件、268 项单测，0 失败 / 错误 / 跳过。新增 34 项覆盖直播发现 / 搜索字段、真实分页、错误枚举、取消与迟到响应、观看授权、WSS / HLS / Cookie 边界、权限和节目状态、席位间隔、终止与关闭，以及直播手势 / 倍速和官方链接。
+- Lint：0 错误 / 0 致命错误 / 21 条建议，未禁用检查。
+- APK：`app/build/outputs/apk/debug/Niconeko-0.3.8-debug.apk`，19,377,822 字节（18.48 MiB），与标准 `app-debug.apk` 内容相同。
+- aapt2 确认显示名 Niconeko、包名 `io.ericlee.niconeko`，versionName 0.3.8 / versionCode 12，minSdk 26 / targetSdk 37；ZIP 全部 CRC 校验通过；所有 DEX 中不含旧工程名称。
+- SHA-256：`360bccea88c1f33d43d725fc62d9b1b394f155a2a49e610b05a007248503f21a`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html` 与 `app/build/reports/lint-results-debug.html`。
+
+本轮真实只读接口探测成功：官方游客推荐 HTTP 200（当次 50 项），音乐 / 游戏正在直播搜索 HTTP 200，游戏第 1 / 2 / 3 页实际各 50 项；`lv351972274` watch 返回 ON_AIR / canWatch，WSS 授权成功，HLS 主 / 子列表均 200，带正式子协议的观看连接保留约 35 秒并成功处理一次应用层 ping。数量和直播状态随时间变化；未发送真实直播评论。协议、字段依据与探针范围见 [直播发现 / 搜索](LIVE_DISCOVERY_PROTOCOL.md) 和 [原生直播播放](LIVE_PLAYBACK_PROTOCOL.md)。
+
+本轮尚未完成最终 APK 的 Android 真机直播解码 / 连续观看、小窗 / PiP / 后台、暂停与回到直播、节目结束 / 席位切换、账号权限、通知命令和独立应用安装验收。接口连通、授权成功、单元测试与编译通过不等同真机播放已验收。
+
+## 0.3.10 直播持续播放、自动恢复与界面收尾
+
+2026-12-09：完成标题下居中的视频 / 直播切换、复用搜索样式、排行榜移除“查看原文”、动态视频竖向三点菜单，以及真实收藏夹删除。删除通过真实 DELETE 与同账号目录确认后更新；无有效个人账号，未实际删除个人账号数据。
+
+直播握手修复之后，按用户“任意直播两分钟左右”的反馈进行 Android 15 原生 Media3 长测，捕获预加载分片 `BadPaddingException`；定位到未来分片正式发布时更新加密信息，而旧加载任务按预加载密钥重试。生产 parser 仅忽略 AES-128 下 TYPE=PART 的 PRELOAD-HINT，保留已发布 PART 与真实 KEY / IV / URI。去掉猜测“播放授权可能已过期”的文案。
+
+播放服务新增串行 1 / 2 / 4 秒、最多三次的自动恢复，连续真实播放三分钟才重置预算。同一播放器换用新席位的 HLS 工厂与 CookieJar，保留当前暂停及定时暂停意图；权限、已结束、证书和解码错误终止。后续真实 stream 的 URI / Cookie 更新生效，旧代与取消后的响应隔离。官方 JS getStream 实际调用返回 error，未加入未经确认的定时刷新接口。
+
+真实 Android 视频解码：lv351974501、lv351974681 各在首帧后持续约 185 秒，分别输出 5,539 / 5,527 帧，无加载或解密错误；lv351974150 越过两分钟后自然结束，watch 确认 ENDED，输出 4,493 帧。探针使用生产观看与 parser、同一 Media3 和硬件视频 renderer；为适应独立 app_process 的 Settings provider 限制，探针没有音频 renderer，生产音频实现未修改。关闭后播放器和观看资源释放成功。详细证据见 [故障调查](LIVE_INVESTIGATION.md)。
+
+标准 `./gradlew testDebugUnitTest lintDebug assembleDebug`（仓库外 Termux JDK / SDK / 依赖镜像配置）全部通过：
+
+- 41 个套件、312 项单测，0 失败 / 错误 / 跳过；包含预加载加密切换、真实 stream 更新、终止 / TLS 限制、恢复合并 / 退避 / 耗尽 / 稳定预算 / 暂停 / 取消边界。
+- Lint 0 错误 / 0 致命错误 / 22 warnings，未禁用检查；Kotlin 编译和 APK 打包成功。
+- APK：`app/build/outputs/apk/debug/Niconeko-0.3.10-debug.apk`，19,410,582 字节（18.51 MiB），与标准 app-debug.apk 一致；aapt2 确認包名 `io.ericlee.niconeko`、显示名 Niconeko、版本 0.3.10 / versionCode 14；ZIP CRC 校验通过，DEX 中无旧工程名称，包含新 parser 和 recovery。
+- SHA-256：`7bc0b9f2b6e4a6170c2ec564cbcb2ba6e45e034b314fd8e895be2a4f898e3f50`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`。
+
+已覆盖真实协议、原生视频解码和超过反馈故障点的持续播放。完整 APK 的音频、后台 / PiP、网络切换、恢复期间通知栏操作及有效账号写入仍需设备交互验收，不能以这些已通过的独立探针代替。
+
+## 直播搜索与账号界面精简
+
+2026-12-09：移除直播搜索框下的“推荐直播”“编号 / 链接”入口与第二个输入框，顶部单一搜索框使用键盘搜索键提交，合法 lv 编号 / 官方链接直达原生播放器，普通关键词沿用真实搜索，空输入读取游客推荐。直播搜索框移除右侧箭头，视频搜索页保留原有按钮。我的收藏、稍后再看、设置入口移除描述与右箭头；Cookie 登录 / 更新弹窗仅保留 Session Cookie 输入框、取消与验证并登录，保留字段错误、验证中反馈、取消与成功关闭；视频卡片右下菜单改为竖向三点。
+
+使用现有仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 与依赖镜像 init script，实际执行 `./gradlew testDebugUnitTest lintDebug assembleDebug`，全部成功：
+
+- Kotlin 编译、Android 资源链接与 APK 打包通过。
+- 41 个套件、312 项单测，0 失败 / 错误 / 跳过；沿用已有官方链接解析、自由关键词、取消与账号验证边界测试，本轮未修改协议、分页或持久化实现。
+- Lint：0 错误 / 0 致命错误 / 22 条建议，未禁用检查。
+- APK：`app/build/outputs/apk/debug/app-debug.apk`，19,642,658 字节，版本仍为 0.3.10 / versionCode 14；ZIP CRC 校验通过。
+- SHA-256：`f3a4d78eb2a72b9b59ffc7867205000d0dab4122fe89c5f65bf952468497e5fd`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html` 与 `app/build/reports/lint-results-debug.html`。
+
+本轮完成源码复核、编译、单元测试和静态检查，未重新探测真实接口或完成最终 APK 的真机界面 / 播放验收。待设备验证：键盘提交关键词 / 编号 / 官方链接、紧凑 Cookie 弹窗与字体缩放、有效 Cookie 验证与取消、视频卡片菜单点击。
+
+## 首页分类、收藏夹新建与直播 UP 主入口
+
+2026-12-09：移除首页“视频”分类标签下的“查看原文”按钮；首页分类按全局自动翻译开关显示，搜索页保留原文切换。
+
+新建收藏夹不再因成功响应缺少可识别的创建字段而跳过刷新：同账号读取创建前后目录，确认唯一新增、名称匹配的私密夹；返回创建编号时还须匹配。目录延迟时最多重读三次，仅等待 250 / 500 毫秒，不重复 POST。确认后自动刷新弹层及真实视频成员关系；若创建已确认但列表读取失败，明确提示“收藏夹已创建，但列表读取失败”，避免误以为需要再次创建。既有同名、多新增同名、权限错误、目录失败与取消不能成为本机成功。
+
+直播推荐、搜索和 watch 的真实主播身份传至详情，复用视频的 UP 主面板、账号关注 / 取消关注及原生个人主页路由；编号 / 链接直达可在元数据返回后补齐身份。社区和当前观看者编号不充当主播，频道可查看资料，但频道关注仍提示未接入。元数据更新不改变播放器 key 或观看会话；进入主页沿用小窗，返回可展开。
+
+实际使用仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 与现有依赖镜像 init script 执行 `./gradlew testDebugUnitTest lintDebug assembleDebug`，全部成功：
+
+- 42 个套件、334 项单测，0 失败 / 错误 / 跳过；新增 22 项，覆盖新建确认、延迟、歧义、单次写入、取消 / 切账号，以及直播用户 / 频道身份与共享元数据传递。真实 repository + controller 回归测试确认创建成功后弹层自动更新，无需手动重读。
+- Lint：0 错误 / 0 致命错误 / 22 条建议；Kotlin 编译、资源链接及 APK 打包成功，未禁用检查。
+- APK：`app/build/outputs/apk/debug/app-debug.apk`，19,723,164 字节（18.81 MiB），版本仍为 0.3.10 / versionCode 14；aapt2 确认包名 `io.ericlee.niconeko`、显示名 Niconeko、minSdk 26 / targetSdk 37，ZIP CRC 校验通过。
+- SHA-256：`bbd148a2a3a7afd735f1a5a5f29327d7283005530797dcc4618be34b43631286`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html` 与 `app/build/reports/lint-results-debug.html`。
+
+真实无 Cookie 只读核验：直播推荐、`音楽` 搜索、用户 `lv351974869` 与频道 `lv351951177` 的 watch 均 HTTP 200，已核对主播与频道字段。未取得用户创建收藏夹的实际响应体，不能确认具体变化字段；目录确认修复及自动刷新由网络层与控制器回归测试验证。本轮没有有效个人账号，未执行真实收藏夹创建、关注写入或最终 APK 的界面 / 播放长测，仍需设备验收。协议细节见 [视频账号操作](VIDEO_ACTIONS_PROTOCOL.md)、[直播发现](LIVE_DISCOVERY_PROTOCOL.md) 与 [直播播放](LIVE_PLAYBACK_PROTOCOL.md)。
+
+## 待设备验证
+
+- 有效 Cookie 导入、设备 Keystore、重启恢复、账号切换/退出、会话过期、真实关注动态与登录权限播放。
+- 四项导航、头像弹层、官方分区全局翻译、搜索分区原文切换及返回后的滚动位置。
+- 有效账号新建收藏夹自动更新、弱网提示与重读；直播 UP 主主页 / 返回小窗、登录后关注 / 取消关注与账号切换。
+- 真机连续播放、跳转、清晰度切换、离开应用后的续播及暂停状态保持。
+- 横竖屏切换、返回、PiP 进入/退出及系统音频焦点。
+- 左右亮度/音量、横向定位、锁定/解锁、长按临时倍速与进度条手势冲突。
+- 不同字体缩放、TalkBack、大屏与深浅色界面。
+- 全局翻译开关、分区原文切换、弱网失败重试、快速滚动/返回后状态。
+- 地区受限、付费、已删除视频的服务端错误提示。
+
+接口探测不能替代上述设备测试，也尚无与官方客户端的启动速度、功耗或卡顿率对比数据。

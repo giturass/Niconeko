@@ -1,0 +1,249 @@
+package io.ericlee.niconeko.ui.player
+
+import android.graphics.Paint
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.ericlee.niconeko.data.comments.DanmakuComment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+
+data class DanmakuSettings(
+    val enabled: Boolean = true,
+    val opacity: Float = 0.85f,
+    val textScale: Float = 1f,
+    val areaFraction: Float = 0.5f,
+    val density: Float = 0.6f,
+    val blockedWords: Set<String> = emptySet(),
+)
+
+@Composable
+fun rememberDanmakuSettings(): MutableState<DanmakuSettings> {
+    val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("danmaku", android.content.Context.MODE_PRIVATE) }
+    val state = remember(preferences) {
+        mutableStateOf(DanmakuSettings(
+            enabled = preferences.getBoolean("enabled", true),
+            opacity = preferences.getFloat("opacity", 0.85f).coerceIn(0.2f, 1f),
+            textScale = preferences.getFloat("textScale", 1f).coerceIn(0.7f, 1.5f),
+            areaFraction = preferences.getFloat("areaFraction", 0.5f).coerceIn(0.25f, 1f),
+            density = preferences.getFloat("density", 0.6f).coerceIn(0.1f, 1f),
+            blockedWords = preferences.getStringSet("blockedWords", emptySet()).orEmpty().toSet(),
+        ))
+    }
+    LaunchedEffect(state.value) {
+        val settings = state.value
+        preferences.edit().putBoolean("enabled", settings.enabled)
+            .putFloat("opacity", settings.opacity).putFloat("textScale", settings.textScale)
+            .putFloat("areaFraction", settings.areaFraction).putFloat("density", settings.density)
+            .putStringSet("blockedWords", settings.blockedWords.toSet()).apply()
+    }
+    return state
+}
+
+internal data class LaidOutComment(
+    val positionMs: Long,
+    val text: String,
+    val colorRgb: Int,
+    val lane: Int,
+    val width: Float,
+    val fixed: Int,
+)
+
+internal fun layoutDanmaku(
+    comments: List<DanmakuComment>,
+    blockedWords: Set<String>,
+    density: Float,
+    viewportWidth: Float,
+    lanes: Int,
+    textSize: Float,
+    measureWidth: (String) -> Float,
+    checkActive: () -> Unit = {},
+): List<LaidOutComment> {
+    if (comments.isEmpty() || viewportWidth <= 0f || lanes <= 0) return emptyList()
+    val densityThreshold = (density * 100).toInt()
+    val filtered = comments.asSequence()
+        .filter { c ->
+            c.body.isNotBlank() && c.body.length <= 160 && c.score >= -10000 &&
+                blockedWords.none { c.body.contains(it, ignoreCase = true) }
+        }
+        .filter { (it.id.hashCode().toLong().and(0x7FFFFFFF) % 100) < densityThreshold }
+        .sortedBy { it.positionMs }
+        .toList()
+    if (filtered.isEmpty()) return emptyList()
+    val laneEnds = LongArray(lanes) { Long.MIN_VALUE }
+    val prior = arrayOfNulls<LaidOutComment>(lanes)
+    val topEnds = LongArray(lanes) { Long.MIN_VALUE }
+    val bottomEnds = LongArray(lanes) { Long.MIN_VALUE }
+    return buildList(filtered.size) {
+        for (index in filtered.indices) {
+            if (index and 63 == 0) checkActive()
+            val comment = filtered[index]
+            val text = if ('\n' in comment.body) comment.body.replace('\n', ' ') else comment.body
+            val measured = measureWidth(text)
+            val fixed = when { "ue" in comment.commands -> 1; "shita" in comment.commands -> 2; else -> 0 }
+            val ends = when (fixed) { 1 -> topEnds; 2 -> bottomEnds; else -> laneEnds }
+            var chosenLane = -1
+            for (laneIndex in 0 until lanes) {
+                val fits = if (fixed != 0) ends[laneIndex] <= comment.positionMs
+                else {
+                    val last = prior[laneIndex]
+                    if (last == null) true else {
+                        val elapsed = comment.positionMs - last.positionMs
+                        val previousSpeed = (viewportWidth + last.width) / 7000f
+                        val speed = (viewportWidth + measured) / 7000f
+                        val gap = previousSpeed * elapsed - last.width
+                        val remaining = (7000 - elapsed).coerceAtLeast(0)
+                        gap >= textSize && (speed <= previousSpeed || gap - (speed - previousSpeed) * remaining >= textSize)
+                    }
+                }
+                if (fits) {
+                    chosenLane = laneIndex
+                    break
+                }
+            }
+            if (chosenLane < 0) continue
+            val item = LaidOutComment(
+                positionMs = comment.positionMs,
+                text = text,
+                colorRgb = commentColor(comment.commands) and 0x00FFFFFF,
+                lane = chosenLane,
+                width = measured,
+                fixed = fixed,
+            )
+            add(item)
+            ends[chosenLane] = comment.positionMs + 4000
+            if (fixed == 0) prior[chosenLane] = item
+        }
+    }
+}
+
+/** Positions derive from media time: pausing, seeking and speed changes stay synchronized. */
+@Composable
+fun DanmakuOverlay(
+    comments: List<DanmakuComment>,
+    isPlaying: Boolean,
+    settings: DanmakuSettings,
+    modifier: Modifier = Modifier,
+    positionProvider: () -> Long,
+    pausedPositionProvider: () -> Long = positionProvider,
+) {
+    if (!settings.enabled) return
+    val density = LocalDensity.current
+    val textSize = with(density) { (18.sp * settings.textScale).toPx() }
+    val paint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setShadowLayer(3f, 1f, 1f, android.graphics.Color.BLACK)
+        }
+    }
+    BoxWithConstraints(modifier.clipToBounds()) {
+        val width = with(density) { maxWidth.toPx() }
+        val height = with(density) { maxHeight.toPx() }
+        val laneHeight = textSize * 1.45f
+        val lanes = (height * settings.areaFraction / laneHeight).toInt().coerceIn(1, 12)
+        val layout by produceState(
+            initialValue = emptyList<LaidOutComment>(),
+            key1 = comments,
+            key2 = Triple(settings.blockedWords, settings.density, textSize),
+            key3 = width to lanes,
+        ) {
+            if (comments.isEmpty() || width <= 0f || lanes <= 0) {
+                value = emptyList()
+                return@produceState
+            }
+            value = withContext(Dispatchers.Default) {
+                val measuringPaint = Paint().apply {
+                    this.textSize = textSize
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                }
+                layoutDanmaku(
+                    comments = comments,
+                    blockedWords = settings.blockedWords,
+                    density = settings.density,
+                    viewportWidth = width,
+                    lanes = lanes,
+                    textSize = textSize,
+                    measureWidth = { measuringPaint.measureText(it) },
+                    checkActive = { coroutineContext.ensureActive() },
+                )
+            }
+        }
+        // Invalidate drawing at display refresh rate only while playing with visible comments.
+        val frame = remember { mutableLongStateOf(0L) }
+        val hasComments = layout.isNotEmpty()
+        LaunchedEffect(isPlaying, hasComments) {
+            if (isPlaying && hasComments) {
+                while (isActive) withFrameNanos { frame.longValue = it }
+            }
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            if (layout.isEmpty()) return@Canvas
+            val mediaPosition = if (isPlaying) {
+                @Suppress("UNUSED_VARIABLE") val frameTime = frame.longValue
+                positionProvider()
+            } else {
+                pausedPositionProvider()
+            }
+            val alphaMask = ((settings.opacity.coerceIn(0.1f, 1f) * 255).toInt() and 0xFF) shl 24
+            paint.textSize = textSize
+            // Binary search skips the entire history on long videos.
+            var first = layout.binarySearch { it.positionMs.compareTo(mediaPosition - 7000) }
+            if (first < 0) first = -first - 1
+            val nativeCanvas = drawContext.canvas.nativeCanvas
+            for (index in first until layout.size) {
+                val item = layout[index]
+                val elapsed = mediaPosition - item.positionMs
+                if (elapsed < 0) break
+                if (elapsed > if (item.fixed == 0) 7000 else 4000) continue
+                val x = if (item.fixed != 0) (size.width - item.width) / 2f else
+                    size.width - (size.width + item.width) * (elapsed / 7000f)
+                val y = if (item.fixed == 2) size.height * settings.areaFraction - item.lane * laneHeight - 10f
+                    else (item.lane + 1) * laneHeight
+                paint.color = alphaMask or item.colorRgb
+                nativeCanvas.drawText(item.text, x, y, paint)
+            }
+        }
+    }
+}
+
+private val commentColors = mapOf("red" to 0xFFFF5555, "pink" to 0xFFFF80B5, "orange" to 0xFFFFB74D,
+        "yellow" to 0xFFFFFF55, "green" to 0xFF66EE66, "cyan" to 0xFF55FFFF,
+        "blue" to 0xFF6699FF, "purple" to 0xFFCC88FF, "white" to 0xFFFFFFFF)
+
+private fun commentColor(commands: List<String>): Int =
+    commands.firstNotNullOfOrNull { commentColors[it] }?.toInt() ?: 0xFFFFFFFF.toInt()
+
+@Composable
+fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("显示弹幕", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Switch(settings.enabled, { onChange(settings.copy(enabled = it)) })
+        }
+        Text("透明度 ${(settings.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+        Slider(settings.opacity, { onChange(settings.copy(opacity = it)) }, valueRange = 0.2f..1f)
+        Text("字号 ${(settings.textScale * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+        Slider(settings.textScale, { onChange(settings.copy(textScale = it)) }, valueRange = 0.7f..1.5f)
+        Text("密度 ${(settings.density * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+        Slider(settings.density, { onChange(settings.copy(density = it)) }, valueRange = 0.1f..1f)
+        Text("显示区域 ${(settings.areaFraction * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+        Slider(settings.areaFraction, { onChange(settings.copy(areaFraction = it)) }, valueRange = 0.25f..1f, steps = 2)
+        var words by remember { mutableStateOf(settings.blockedWords.joinToString("，")) }
+        OutlinedTextField(words, {
+            words = it
+            onChange(settings.copy(blockedWords = it.split(',', '，', '\n').map(String::trim).filter(String::isNotEmpty).toSet()))
+        }, modifier = Modifier.fillMaxWidth(), label = { Text("屏蔽关键词") },
+            supportingText = { Text("用逗号分隔，命中的弹幕不会显示") }, maxLines = 3)
+    }
+}

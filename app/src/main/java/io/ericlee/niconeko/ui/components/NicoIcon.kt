@@ -1,0 +1,47 @@
+package io.ericlee.niconeko.ui.components
+
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.unit.dp
+
+enum class NicoSymbol(private val path: String) {
+    Home("M12,3 L2,11 L4,11 L4,21 L10,21 L10,15 L14,15 L14,21 L20,21 L20,11 L22,11 Z"),
+    Back("M20,11 L7.8,11 L13.4,5.4 L12,4 L4,12 L12,20 L13.4,18.6 L7.8,13 L20,13 Z"),
+    Ranking("M3,12 L8,12 L8,21 L3,21 Z M10,3 L15,3 L15,21 L10,21 Z M17,8 L22,8 L22,21 L17,21 Z"),
+    Activity("M12,2 A10,10 0,1 0,12 22 A10,10 0,1 0,12 2 M11,6 L13,6 L13,11 L18,11 L18,13 L11,13 Z"),
+    Link("M10,7 L7,7 A5,5 0,0 0,7 17 L10,17 L10,15 L7,15 A3,3 0,0 1,7 9 L10,9 Z M14,7 L17,7 A5,5 0,0 1,17 17 L14,17 L14,15 L17,15 A3,3 0,0 0,17 9 L14,9 Z M8,11 L16,11 L16,13 L8,13 Z"),
+    More("M5,10 A2,2 0,1 0,5 14 A2,2 0,1 0,5 10 M12,10 A2,2 0,1 0,12 14 A2,2 0,1 0,12 10 M19,10 A2,2 0,1 0,19 14 A2,2 0,1 0,19 10"),
+    MoreVertical("M12,3 A2,2 0,1 0,12 7 A2,2 0,1 0,12 3 M12,10 A2,2 0,1 0,12 14 A2,2 0,1 0,12 10 M12,17 A2,2 0,1 0,12 21 A2,2 0,1 0,12 17"),
+    Person("M12,2 A5,5 0,1 0,12 12 A5,5 0,1 0,12 2 M3,22 L3,19 Q3,14 12,14 Q21,14 21,19 L21,22 Z"),
+    Search("M10,2 A8,8 0,1 0,14.9 16.3 L20.6,22 L22,20.6 L16.3,14.9 A8,8 0,0 0,10 2 M10,4 A6,6 0,1 1,10 16 A6,6 0,1 1,10 4"),
+    Library("M4,3 L4,21 L6,21 L6,3 Z M8,3 L8,21 L10,21 L10,3 Z M13,3 L11,3.5 L16,21 L18,20.5 Z M20,3 L20,21 L22,21 L22,3 Z"),
+    Settings("M12,2 L14,2 L14.7,5 L17,6.3 L20,5.5 L22,9 L19.7,11 L19.7,13 L22,15 L20,18.5 L17,17.7 L14.7,19 L14,22 L10,22 L9.3,19 L7,17.7 L4,18.5 L2,15 L4.3,13 L4.3,11 L2,9 L4,5.5 L7,6.3 L9.3,5 L10,2 Z M12,8 A4,4 0,1 0,12 16 A4,4 0,1 0,12 8"),
+    Play("M8,5 L19,12 L8,19 Z"),
+    Bookmark("M6,2 L18,2 Q20,2 20,4 L20,22 L12,18 L4,22 L4,4 Q4,2 6,2 Z"),
+    BookmarkOutline("M6,2 L18,2 Q20,2 20,4 L20,22 L12,18 L4,22 L4,4 Q4,2 6,2 M6,4 L6,18.8 L12,15.8 L18,18.8 L18,4 Z"),
+    Arrow("M13,5 L11.6,6.4 L16.2,11 L3,11 L3,13 L16.2,13 L11.6,17.6 L13,19 L20,12 Z"),
+    Refresh("M17.7,6.3 A8,8 0,1 0,20 14 L18,14 A6,6 0,1 1,16.3 7.7 L13,11 L21,11 L21,3 Z"),
+    Close("M6,4.6 L12,10.6 L18,4.6 L19.4,6 L13.4,12 L19.4,18 L18,19.4 L12,13.4 L6,19.4 L4.6,18 L10.6,12 L4.6,6 Z"),
+    Tune("M3,6 L7,6 L7,3 L9,3 L9,11 L7,11 L7,8 L3,8 Z M11,6 L21,6 L21,8 L11,8 Z M3,16 L13,16 L13,18 L3,18 Z M15,13 L17,13 L17,16 L21,16 L21,18 L17,18 L17,21 L15,21 Z"),
+    History("M12,3 A9,9 0,1 1,3.5 15 L5.5,15 A7,7 0,1 0,6 8 L9,11 L2,11 L2,4 L4.5,6.5 A9,9 0,0 1,12 3 M11,7 L13,7 L13,12 L17,14.4 L16,16 L11,13 Z"),
+    Spark("M12,2 L14.7,9.3 L22,12 L14.7,14.7 L12,22 L9.3,14.7 L2,12 L9.3,9.3 Z"),
+    Comment("M4,3 L20,3 Q22,3 22,5 L22,17 Q22,19 20,19 L8,19 L2,23 L2,5 Q2,3 4,3 M6,7 L6,9 L18,9 L18,7 Z M6,12 L6,14 L15,14 L15,12 Z"),
+    Tv("M8,1 L12,5 L16,1 L17.4,2.4 L14.8,5 L20,5 Q22,5 22,7 L22,20 Q22,22 20,22 L4,22 Q2,22 2,20 L2,7 Q2,5 4,5 L9.2,5 L6.6,2.4 Z M4,7 L4,20 L20,20 L20,7 Z M9,10 L16,13.5 L9,17 Z");
+
+    val vector: ImageVector by lazy {
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+            .addPath(PathParser().parsePathString(path).toNodes(), fill = SolidColor(Color.Black),
+                pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd)
+            .build()
+    }
+}
+
+@Composable
+fun NicoIcon(symbol: NicoSymbol, description: String? = null, modifier: Modifier = Modifier) {
+    Icon(symbol.vector, contentDescription = description, modifier = modifier)
+}

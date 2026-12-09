@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- All essential artwork stays inside the adaptive icon's central safe area. -->
+    <path android:strokeColor="#FFF7ED" android:strokeWidth="3.5" android:strokeLineCap="round"
+        android:pathData="M44,26 L54,35 L64,26" />
+    <path android:fillColor="#FFF7ED" android:fillType="evenOdd"
+        android:pathData="M35,34 L73,34 Q83,34 83,44 L83,65 Q83,75 73,75 L35,75 Q25,75 25,65 L25,44 Q25,34 35,34 Z M36,40 Q31,40 31,45 L31,64 Q31,69 36,69 L69,69 Q74,69 74,64 L74,45 Q74,40 69,40 Z" />
+    <path android:strokeColor="#FFF7ED" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M36,74 L33,78 M72,74 L75,78" />
+    <!-- A round kitten with perked ears, paws, and a tiny smiling mouth. -->
+    <path android:fillColor="#FFF7ED"
+        android:pathData="M39,55 L40,44 Q40,42 42,43 L49,48 Q53,46.5 57,48 L64,43 Q66,42 66,44 L67,55 Q69,62 63,65 Q59,68 53,68 Q46,68 42,65 Q36,62 39,55 Z" />
+    <path android:fillColor="#F5AAB8"
+        android:pathData="M42,46 L43,51 L47,49 Z M63,46 L59,49 L64,51 Z" />
+    <path android:fillColor="#151515"
+        android:pathData="M47,53 Q48.5,53 48.5,55 Q48.5,57 47,57 Q45.5,57 45.5,55 Q45.5,53 47,53 Z M59,53 Q60.5,53 60.5,55 Q60.5,57 59,57 Q57.5,57 57.5,55 Q57.5,53 59,53 Z" />
+    <path android:fillColor="#F5AAB8"
+        android:pathData="M42,57 Q45,57 45,58.5 Q45,60 42,60 Q40,60 40,58.5 Q40,57 42,57 Z M64,57 Q66,57 66,58.5 Q66,60 64,60 Q61,60 61,58.5 Q61,57 64,57 Z M51,58 L55,58 Q55.5,58 55,58.7 L53,60 L51,58.7 Q50.5,58 51,58 Z" />
+    <path android:strokeColor="#151515" android:strokeWidth="1.25" android:strokeLineCap="round"
+        android:pathData="M53,60 L53,61 Q51,64 49,61 M53,61 Q55,64 57,61" />
+    <path android:fillColor="#FFF7ED"
+        android:pathData="M44,65 Q47,63 49,66 L49,69 Q49,71 46,71 Q43,71 43,69 Z M57,66 Q59,63 62,65 L63,69 Q63,71 60,71 Q57,71 57,69 Z" />
+    <path android:fillColor="#F5AAB8"
+        android:pathData="M78,49 Q79.5,49 79.5,50.5 Q79.5,52 78,52 Q76.5,52 76.5,50.5 Q76.5,49 78,49 Z" />
+    <path android:strokeColor="#151515" android:strokeWidth="1.4" android:strokeLineCap="round"
+        android:pathData="M77,57 L79,57 M77,61 L79,61" />
+</vector>

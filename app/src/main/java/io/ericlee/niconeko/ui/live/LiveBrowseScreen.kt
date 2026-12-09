@@ -1,0 +1,147 @@
+package io.ericlee.niconeko.ui.live
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.ericlee.niconeko.data.AppSettings
+import io.ericlee.niconeko.data.live.LiveFeedState
+import io.ericlee.niconeko.data.live.LiveProgram
+import io.ericlee.niconeko.ui.components.EmptyPanel
+import io.ericlee.niconeko.ui.components.NicoIcon
+import io.ericlee.niconeko.ui.components.NicoSymbol
+import io.ericlee.niconeko.ui.components.NicoSearchField
+import io.ericlee.niconeko.ui.components.VideoThumbnail
+import io.ericlee.niconeko.ui.components.compactCount
+import io.ericlee.niconeko.ui.translation.TranslationViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LiveBrowseScreen(
+    state: LiveFeedState,
+    settings: AppSettings,
+    translationModel: TranslationViewModel,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    onSearch: (String) -> Unit,
+    onOpen: (LiveProgram) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var query by rememberSaveable { mutableStateOf(state.query) }
+    val grid = rememberLazyGridState()
+    LaunchedEffect(state.query) { query = state.query; grid.scrollToItem(0) }
+    val canLoadMore = state.hasMore && !state.loading && !state.loadingMore && state.error == null
+    LaunchedEffect(grid, canLoadMore) {
+        if (canLoadMore) snapshotFlow {
+            val layout = grid.layoutInfo
+            layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 4 } == true
+        }.distinctUntilChanged().collect { nearEnd -> if (nearEnd) onLoadMore() }
+    }
+    PullToRefreshBox(isRefreshing = state.loading, onRefresh = onRefresh, modifier = modifier.fillMaxSize()) {
+        LazyVerticalGrid(columns = GridCells.Adaptive(if (settings.compactCards) 150.dp else 300.dp), state = grid,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NicoSearchField(query, { query = it }, "搜索直播、编号或链接", onSearch,
+                        showSubmitButton = false)
+                    if (state.query.isNotBlank()) Text("“${state.query}”的正在直播结果",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            items(state.programs, key = { it.id }) { program ->
+                LiveProgramCard(title = program.title, thumbnailUrl = program.thumbnailUrl,
+                    broadcasterName = program.providerName,
+                    statusLabel = when (program.status) {
+                        "ON_AIR" -> "直播中"
+                        "RESERVED", "BEFORE_OPEN", "BEFORE_RELEASE" -> "未开播"
+                        "ENDED" -> "已结束"
+                        else -> null
+                    }, viewerCount = program.viewerCount,
+                    autoTranslate = settings.autoTranslate, translationModel = translationModel,
+                    onOpen = { onOpen(program) })
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                when {
+                    state.loading -> {
+                        if (state.programs.isEmpty()) Text("正在读取直播…", Modifier.padding(24.dp),
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                    state.error != null -> EmptyPanel(NicoSymbol.Tv, "直播暂时无法读取", state.error) {
+                        Button(onClick = if (state.hasMore) onLoadMore else onRefresh) { Text("重试") }
+                    }
+                    state.programs.isEmpty() -> EmptyPanel(NicoSymbol.Tv,
+                        when {
+                            state.hasMore -> "当前页没有可显示的直播"
+                            state.query.isBlank() -> "暂时没有推荐直播"
+                            else -> "没有找到正在直播的节目"
+                        },
+                        "可以调整关键词，或输入直播编号和官方链接。") {
+                        if (state.hasMore) TextButton(onClick = onLoadMore, enabled = !state.loadingMore) {
+                            Text(if (state.loadingMore) "加载中…" else "加载更多")
+                        }
+                    }
+                    state.hasMore -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = onLoadMore, enabled = !state.loadingMore) {
+                            Text(if (state.loadingMore) "加载中…" else "加载更多")
+                        }
+                    }
+                    else -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                        Text("已经看到最后了", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveProgramCard(title: String, thumbnailUrl: String, broadcasterName: String,
+    statusLabel: String?, viewerCount: Long?, autoTranslate: Boolean,
+    translationModel: TranslationViewModel, onOpen: () -> Unit) {
+    val translation by remember(title, translationModel) {
+        translationModel.stateFor(title)
+    }.collectAsStateWithLifecycle()
+    LaunchedEffect(title, autoTranslate) {
+        if (autoTranslate) { delay(350); translationModel.translate(title) }
+    }
+    Card(onClick = onOpen, shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp))) {
+            VideoThumbnail(thumbnailUrl, Modifier.fillMaxSize())
+            statusLabel?.takeIf { it.isNotBlank() }?.let { status ->
+                Surface(color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    shape = RoundedCornerShape(8.dp), modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+                    Text(status, style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (autoTranslate) translation?.translated ?: title else title,
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
+            if (broadcasterName.isNotBlank()) Text(broadcasterName,
+                style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            viewerCount?.takeIf { it >= 0 }?.let { viewers ->
+                Text("${compactCount(viewers)} 观看", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}

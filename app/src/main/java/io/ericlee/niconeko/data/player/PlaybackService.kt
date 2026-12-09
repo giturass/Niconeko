@@ -1,0 +1,492 @@
+package io.ericlee.niconeko.data.player
+
+import android.app.PendingIntent
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.content.Context
+import android.content.Intent
+import android.os.Binder
+import android.os.IBinder
+import android.os.SystemClock
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.DefaultMediaNotificationProvider
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import io.ericlee.niconeko.MainActivity
+import io.ericlee.niconeko.R
+import io.ericlee.niconeko.data.Video
+import io.ericlee.niconeko.data.LocalLibrary
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
+import java.io.IOException
+import javax.crypto.BadPaddingException
+import javax.net.ssl.SSLException
+
+/** Owns the engine and its temporary HLS cookie jar independently of the activity. */
+@androidx.annotation.OptIn(UnstableApi::class)
+class PlaybackService : MediaSessionService() {
+    private var mediaSession: MediaSession? = null
+    private var authorizing = false
+    private val playbackSlot = PlaybackSessionSlot<PlaybackSession> { session ->
+        mediaSession?.let { removeSession(it); it.release() }
+        mediaSession = null
+        session.close()
+        authorizing = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+        mutableCurrentVideo.value = null
+    }
+    private val playback get() = playbackSlot.value
+    private val binder = LocalBinder()
+
+    inner class LocalBinder : Binder() {
+        internal fun open(video: Video, cookie: String?, title: String, reloadToken: Int, retainExistingSession: Boolean): PlaybackSession =
+            openPlayback(video, cookie, title, reloadToken, retainExistingSession)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        active = this
+    }
+
+    override fun onBind(intent: Intent?): IBinder? {
+        val mediaBinder = super.onBind(intent)
+        return if (intent?.action == ACTION_LOCAL_BIND) binder else mediaBinder
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+        mediaSession.takeIf { controllerInfo.packageName == packageName || controllerInfo.isTrusted }
+
+    private fun openPlayback(video: Video, cookie: String?, title: String, reloadToken: Int, retainExistingSession: Boolean): PlaybackSession {
+        val continuePlaying = playback?.takeIf { it.videoId == video.id }?.player?.playWhenReady ?: true
+        return playbackSlot.obtain(PlaybackRequest(video.id, cookie, reloadToken), retainExistingSession) {
+            // Start while the UI is bound; MediaSessionService promotes itself when playback begins.
+            startService(Intent(this, PlaybackService::class.java))
+            val next = PlaybackSession(this, video, cookie, title, reloadToken, continuePlaying,
+                onAuthorizationStarted = { authorizing = true }) {
+                authorizing = false
+                if (!it) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    getSystemService(NotificationManager::class.java).cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+                }
+            }
+            try {
+                mediaSession = MediaSession.Builder(this, next.player)
+                    .setCallback(object : MediaSession.Callback {
+                        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                            val result = super.onConnect(session, controller)
+                            if (!next.isLive || !result.isAccepted) return result
+                            val commands = result.availablePlayerCommands.buildUpon().removeAll(
+                                Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD,
+                                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+                                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS,
+                                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                                Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SET_SPEED_AND_PITCH,
+                                Player.COMMAND_SET_REPEAT_MODE,
+                            ).build()
+                            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                                .setAvailableSessionCommands(result.availableSessionCommands)
+                                .setAvailablePlayerCommands(commands).build()
+                        }
+                    })
+                    .setSessionActivity(PendingIntent.getActivity(this, 0,
+                        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                    .build().also(::addSession)
+                mutableCurrentVideo.value = video
+                startAuthorizationNotification(title, checkNotNull(mediaSession))
+                next.prepare()
+                next
+            } catch (failure: Exception) {
+                mediaSession?.let { removeSession(it); it.release() }
+                mediaSession = null
+                next.close()
+                authorizing = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                getSystemService(NotificationManager::class.java).cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+                mutableCurrentVideo.value = null
+                throw failure
+            }
+        }.also { it.updateTitle(title) }
+    }
+
+    // Establish foreground status while the activity is visible, before slow authorization returns.
+    // This also makes audio focus available on Android 15+ when the user locks the screen meanwhile.
+    private fun startAuthorizationNotification(title: String, session: MediaSession) {
+        authorizing = true
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, "视频播放", NotificationManager.IMPORTANCE_LOW))
+        val notification = Notification.Builder(this, channel)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle(title)
+            .setContentText("正在连接播放服务")
+            .setContentIntent(session.sessionActivity)
+            .setStyle(Notification.MediaStyle().setMediaSession(session.platformToken))
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID,
+            notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        else startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification)
+    }
+
+    override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void?> =
+        if (authorizing) Futures.immediateVoidFuture()
+        else super.onUpdateNotificationAsync(session, startInForegroundRequired)
+
+    private fun closePlayback() { playbackSlot.clear() }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiping the app away keeps ongoing audio; paused/finished playback releases everything.
+        if ((!authorizing && !isPlaybackOngoing) || playback?.player?.playWhenReady != true ||
+            playback?.player?.playbackState == Player.STATE_ENDED || playback?.loadState?.value?.error != null) {
+            closePlayback()
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        closePlayback()
+        if (active === this) active = null
+        super.onDestroy()
+    }
+
+    companion object {
+        internal const val ACTION_LOCAL_BIND = "io.ericlee.niconeko.BIND_PLAYBACK"
+        private var active: PlaybackService? = null
+        private val mutableCurrentVideo = MutableStateFlow<Video?>(null)
+        val currentVideo = mutableCurrentVideo.asStateFlow()
+
+        fun currentReloadToken(videoId: String): Int = active?.playback?.takeIf { it.videoId == videoId }?.reloadToken ?: 0
+
+        /** Explicit mini-player close. Must be called from the main thread. */
+        fun stopPlayback(context: Context) {
+            active?.closePlayback()
+            context.applicationContext.stopService(Intent(context.applicationContext, PlaybackService::class.java))
+        }
+    }
+}
+
+internal data class PlaybackLoadState(val source: PlaybackSource? = null, val error: String? = null,
+    val reconnecting: Boolean = false)
+internal data class PlaybackSleepTimer(val minutes: Int = 0, val deadline: Long = 0)
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class PlaybackSession(
+    context: Context,
+    private val video: Video,
+    private val cookie: String?,
+    title: String,
+    val reloadToken: Int,
+    initialPlayWhenReady: Boolean = true,
+    private val onAuthorizationStarted: () -> Unit = {},
+    private val onAuthorizationFinished: (Boolean) -> Unit = {},
+) {
+    val videoId = video.id
+    val isLive = video.isLive
+    private var liveRepository = if (isLive) LivePlaybackRepository(sessionCookie = cookie) else null
+    var repository: PlaybackRepository = liveRepository?.let(::LivePlaybackAdapter) ?: GuestPlaybackRepository(sessionCookie = cookie)
+        private set
+    private val preferences = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mutableLoadState = MutableStateFlow(PlaybackLoadState())
+    val loadState = mutableLoadState.asStateFlow()
+    private val mutableTimer = MutableStateFlow(PlaybackSleepTimer())
+    val timer = mutableTimer.asStateFlow()
+    private var timerJob: Job? = null
+    private var currentTitle = title
+    private var closed = false
+    private var prepared = false
+    private var attemptedLiveSeat = false
+    private var liveStateJob: Job? = null
+    private var installedLiveUrl: String? = null
+    private var playbackReported = false
+    private val libraryPreferences = context.getSharedPreferences("niconeko", Context.MODE_PRIVATE)
+    private val liveRecovery = if (isLive) LivePlaybackRecovery(scope, SystemClock::elapsedRealtime,
+        connect = ::connectLive,
+        onConnecting = { connecting ->
+            if (!closed) {
+                if (connecting) {
+                    onAuthorizationStarted()
+                    if (attemptedLiveSeat) retireLiveSeat()
+                    mutableLoadState.value = mutableLoadState.value.copy(error = null, reconnecting = true)
+                } else {
+                    mutableLoadState.value = mutableLoadState.value.copy(reconnecting = false)
+                    onAuthorizationFinished(true)
+                }
+            }
+        },
+        onFailure = { failure, exhausted ->
+            if (!closed) {
+                retireLiveSeat()
+                player.pause()
+                mutableLoadState.value = mutableLoadState.value.copy(
+                    error = if (exhausted) "自动恢复未成功。${failure.message}" else failure.message,
+                    reconnecting = false)
+                onAuthorizationFinished(false)
+            }
+        }) else null
+    private val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            if (isLive) 6_000 else 15_000,
+            if (isLive) 20_000 else 50_000,
+            1_500,
+            3_000,
+        )
+        .setBackBuffer(if (isLive) 0 else 15_000, !isLive)
+        .setPrioritizeTimeOverSizeThresholds(true)
+        .build()
+    val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext)
+        .setLoadControl(loadControl)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(mediaDataSourceFactory(repository.client)))
+        .setSeekBackIncrementMs(10_000)
+        .setSeekForwardIncrementMs(10_000)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .build().apply {
+            setAudioAttributes(AudioAttributes.DEFAULT, true)
+            setHandleAudioBecomingNoisy(true)
+            setPlaybackSpeed(if (isLive) 1f else preferences.getFloat("speed", 1f).coerceIn(0.25f, 2f))
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(Int.MAX_VALUE, PlaybackQualityPreferences(preferences).maxVideoHeight).build()
+            repeatMode = if (!isLive && preferences.getInt("repeat_mode", Player.REPEAT_MODE_OFF) == Player.REPEAT_MODE_ONE)
+                Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            playWhenReady = initialPlayWhenReady
+            addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    liveRecovery?.onPlayingChanged(isPlaying)
+                    if (isPlaying && !playbackReported && !isLive) {
+                        playbackReported = true
+                        scope.launch(Dispatchers.IO) { LocalLibrary.recordWatchOnly(libraryPreferences, video) }
+                    }
+                }
+                override fun onPlayerError(error: PlaybackException) {
+                    if (closed) return
+                    val failure = liveMediaFailure(error)
+                    if (isLive) {
+                        if (!mutableLoadState.value.reconnecting) liveRecovery?.recover(failure)
+                    } else mutableLoadState.value = mutableLoadState.value.copy(error = failure.message)
+                }
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { savePosition() }
+                override fun onPlaybackStateChanged(playbackState: Int) { savePosition() }
+            })
+        }
+
+    fun prepare() {
+        if (closed || prepared) return
+        prepared = true
+        if (isLive) liveRecovery?.start() else scope.launch {
+            try {
+                val source = repository.resolve(videoId)
+                ensureActive()
+                mutableLoadState.value = PlaybackLoadState(source)
+                player.setMediaItem(mediaItem(source), preferences.getLong(videoId, 0L).coerceAtLeast(0L))
+                // Preserve pause commands issued while authorization was still loading.
+                onAuthorizationFinished(true)
+                player.prepare()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                onAuthorizationFinished(false)
+                mutableLoadState.value = PlaybackLoadState(error = if (failure is PlaybackUnavailable || failure is LivePlaybackException) failure.message
+                    else "无法连接播放服务，请检查网络后重试")
+            }
+        }
+        if (!isLive) scope.launch {
+            while (true) {
+                delay(5_000)
+                if (player.isPlaying) savePosition()
+            }
+        }
+    }
+
+    private suspend fun connectLive(generation: Long) {
+        val recovery = liveRecovery ?: throw CancellationException()
+        if (closed || !recovery.isCurrent(generation)) throw CancellationException()
+        if (attemptedLiveSeat) retireLiveSeat()
+        attemptedLiveSeat = true
+        val live = liveRepository ?: LivePlaybackRepository(sessionCookie = cookie).also { liveRepository = it }
+        repository = LivePlaybackAdapter(live)
+        try {
+            val resolved = live.resolve(videoId)
+            scope.ensureActive()
+            if (closed || !recovery.isCurrent(generation) || liveRepository !== live) throw CancellationException()
+            val state = live.state.value
+            state.failure?.let { throw it }
+            if (state.ended || state.closed || state.error != null) {
+                throw LivePlaybackException(state.error ?: "直播已结束或连接已关闭。", ended = state.ended)
+            }
+            installLiveSource(live, state.source ?: resolved)
+            liveStateJob = scope.launch {
+                // Let the connection task finish before a terminal state requests another attempt.
+                yield()
+                live.state.collect { next ->
+                    if (closed || liveRepository !== live || !recovery.isCurrent(generation)) return@collect
+                    if (next.failure != null || next.ended || next.error != null || next.closed) {
+                        recovery.recover(next.failure ?: LivePlaybackException(
+                            next.error ?: if (next.ended) "直播已结束。" else "直播连接已关闭。", ended = next.ended))
+                    } else next.source?.let { updated ->
+                        try { installLiveSource(live, updated) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { recovery.recover(LivePlaybackException("直播更新后的播放源暂时无法读取，请重新连接。")) }
+                    }
+                }
+            }
+        } catch (failure: Exception) {
+            live.close()
+            if (failure is CancellationException || failure is LivePlaybackException) throw failure
+            throw LivePlaybackException("直播播放源暂时无法读取，请重新连接。")
+        }
+    }
+
+    private fun mediaItem(source: PlaybackSource): MediaItem = MediaItem.Builder().setMediaId(videoId).setUri(source.url)
+        .setMimeType(MimeTypes.APPLICATION_M3U8)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(source.title ?: currentTitle).build())
+        .apply {
+            if (isLive) setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
+                .setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
+        }.build()
+
+    private fun installLiveSource(live: LivePlaybackRepository, source: LivePlaybackSource) {
+        val playbackSource = source.asPlaybackSource()
+        mutableLoadState.value = mutableLoadState.value.copy(source = playbackSource, error = null)
+        if (source.url == installedLiveUrl) return
+        installedLiveUrl = source.url
+        // A fresh source factory owns the current seat's client and its shared HLS cookie jar.
+        val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(live.client))
+            .setPlaylistParserFactory(LiveHlsPlaylistParserFactory())
+            .createMediaSource(mediaItem(playbackSource))
+        player.setMediaSource(mediaSource)
+        // setMediaSource/prepare retain pause commands issued during authorization or backoff.
+        player.prepare()
+    }
+
+    /** Shares the session's temporary HLS CookieJar/pool while letting large segments finish past 30s. */
+    private fun mediaDataSourceFactory(client: OkHttpClient): OkHttpDataSource.Factory =
+        OkHttpDataSource.Factory(client.newBuilder().callTimeout(0, TimeUnit.SECONDS).build())
+            .setUserAgent(GuestPlaybackRepository.USER_AGENT)
+            .setDefaultRequestProperties(mapOf("Referer" to "https://www.nicovideo.jp/"))
+
+    private fun retireLiveSeat() {
+        liveStateJob?.cancel()
+        liveStateJob = null
+        installedLiveUrl = null
+        player.stop()
+        liveRepository?.close()
+        liveRepository = null
+    }
+
+    fun updateTitle(title: String) {
+        currentTitle = title
+        if (closed) return
+        player.currentMediaItem?.let { item ->
+            // HlsMediaSource.canUpdateMediaItem accepts metadata changes with the same URI,
+            // stream keys, DRM and live configuration, retaining the current seat's factory.
+            if (item.mediaMetadata.title?.toString() != title) player.replaceMediaItem(0,
+                item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setTitle(title).build()).build())
+        }
+    }
+
+    fun setSleepTimer(minutes: Int) {
+        timerJob?.cancel()
+        mutableTimer.value = PlaybackSleepTimer(minutes, if (minutes == 0) 0 else SystemClock.elapsedRealtime() + minutes * 60_000L)
+        if (minutes > 0) timerJob = scope.launch {
+            delay(minutes * 60_000L)
+            player.pause()
+            mutableTimer.value = PlaybackSleepTimer()
+        }
+    }
+
+    fun savePosition() {
+        if (isLive || closed || player.isReleased || player.mediaItemCount == 0) return
+        val position = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition.coerceAtLeast(0L)
+        preferences.edit().putLong(videoId, position).apply()
+    }
+
+    fun close() {
+        if (closed) return
+        savePosition()
+        closed = true
+        liveRecovery?.close()
+        scope.cancel()
+        player.release()
+        repository.close()
+    }
+}
+
+/** Keeps the live seat/session separate from video authorization while sharing its HLS jar. */
+private class LivePlaybackAdapter(private val repository: LivePlaybackRepository) : PlaybackRepository {
+    override val client get() = repository.client
+    override suspend fun resolve(id: String): PlaybackSource {
+        val source = repository.resolve(id)
+        return source.asPlaybackSource()
+    }
+    override fun close() = repository.close()
+}
+
+internal fun LivePlaybackSource.asPlaybackSource() = PlaybackSource(url, heights, comments = null, title = title,
+    description = description, providerName = providerName, isLive = true, creator = creator)
+
+/** Classify only safe types and status codes; exception messages may contain signed HLS URLs. */
+internal fun liveMediaFailure(error: PlaybackException): LivePlaybackException {
+    return liveMediaFailure(error.errorCode, error)
+}
+
+internal fun liveMediaFailure(errorCode: Int, error: Throwable?): LivePlaybackException {
+    val causes = generateSequence(error) { it.cause }.take(16).toList()
+    if (causes.any { it is SSLException || it is java.security.cert.CertificateException }) {
+        return LivePlaybackException("播放安全连接验证失败，请检查系统时间或网络后重试。")
+    }
+    causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.let { failure ->
+        return LivePlaybackException("播放数据请求失败（HTTP ${failure.responseCode}），请重新连接。",
+            httpStatus = failure.responseCode,
+            retryable = failure.responseCode in setOf(401, 403, 404, 408, 410) || failure.responseCode in 500..599)
+    }
+    if (causes.any { it is BadPaddingException }) {
+        return LivePlaybackException("直播分片解密失败，请重新连接。", retryable = true)
+    }
+    if (errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+        return LivePlaybackException("直播进度已超出当前可用范围，请重新连接。", retryable = true)
+    }
+    if (errorCode in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT, PlaybackException.ERROR_CODE_TIMEOUT) ||
+        errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED && causes.any { it is IOException }) {
+        return LivePlaybackException("播放网络连接中断，请检查网络。", retryable = true)
+    }
+    return LivePlaybackException(when (errorCode) {
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "设备暂时无法解码这个播放源，请尝试其他画质。"
+        else -> "播放源暂时无法读取，请重新连接。"
+    })
+}

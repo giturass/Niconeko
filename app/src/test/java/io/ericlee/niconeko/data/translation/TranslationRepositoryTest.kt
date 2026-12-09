@@ -1,0 +1,197 @@
+package io.ericlee.niconeko.data.translation
+
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+
+class TranslationRepositoryTest {
+    private fun answer(text: String, finish: String = "stop") = buildJsonObject {
+        put("choices", buildJsonArray { add(buildJsonObject {
+            put("finish_reason", finish)
+            put("message", buildJsonObject { put("content", text) })
+        }) })
+    }.toString()
+
+    private fun directory(): File = Files.createTempDirectory("niconeko-translation-test").toFile()
+
+    @Test fun callsOfficialProtocolWithoutAccountAndCachesAcrossInstances() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("【初音未来】星空的旋律")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/v1/chat/completions"))
+                val source = "【初音ミク】星空のメロディー"
+                assertEquals("【初音未来】星空的旋律", repository.translate(source))
+                val request = server.takeRequest()
+                assertEquals("/v1/chat/completions", request.path)
+                assertEquals("POST", request.method)
+                assertNull(request.getHeader("Authorization"))
+                assertNull(request.getHeader("Cookie"))
+                val payload = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                assertEquals(TranslationRepository.MODEL, payload["model"]?.jsonPrimitive?.content)
+                assertEquals(false, payload["chat_template_kwargs"]?.jsonObject?.get("enable_thinking")?.jsonPrimitive?.boolean)
+                assertTrue(payload["messages"].toString().contains(source))
+                val restored = TranslationRepository(cache, endpoint = server.url("/v1/chat/completions"))
+                assertEquals("【初音未来】星空的旋律", restored.translate(source))
+                assertEquals(1, server.requestCount)
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun concurrentRequestsForSameTextShareOneNetworkResult() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("原创曲")).setBodyDelay(80, TimeUnit.MILLISECONDS))
+                val repository = TranslationRepository(cache, endpoint = server.url("/"))
+                val result = listOf(async { repository.translate("オリジナル曲") }, async { repository.translate("オリジナル曲") }).awaitAll()
+                assertEquals(listOf("原创曲", "原创曲"), result)
+                assertEquals(1, server.requestCount)
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun cancellingActiveTranslationReleasesRequestAndDoesNotCacheIt() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("取消的译文")).setBodyDelay(300, TimeUnit.MILLISECONDS))
+                server.enqueue(MockResponse().setBody(answer("新的译文")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/"))
+                val pending = launch(kotlinx.coroutines.Dispatchers.IO) { repository.translate("歌詞") }
+                assertNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+                pending.cancelAndJoin()
+                assertTrue(cache.listFiles().orEmpty().isEmpty())
+                assertEquals("新的译文", repository.translate("歌詞"))
+                assertEquals(2, server.requestCount)
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun splitKeepsParagraphsUrlsAndUnicodeWithoutDroppingText() {
+        val source = "  初めまして。\n\n" + "歌詞です🎵。".repeat(600) + " https://example.org/very/long/path?name=abc\n\nありがとう。  "
+        val parts = splitTranslationText(source, limit = 80)
+        assertEquals(source, parts.joinToString("") { it.text })
+        assertTrue(parts.any { it.literal && it.text == "\n\n" })
+        assertTrue(parts.filterNot { it.literal }.none { it.text.lastOrNull()?.isHighSurrogate() == true })
+        assertEquals(1, parts.count { it.text.contains("https://example.org/very/long/path?name=abc") })
+        assertTrue(parts.count { !it.literal } > 1)
+    }
+
+    @Test fun blankLinesAndUrlOnlyParagraphsRemainExact() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("初次见面。")))
+                server.enqueue(MockResponse().setBody(answer("谢谢。")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/"))
+                assertEquals("初次见面。\n\nhttps://example.org/lyrics\n\n谢谢。",
+                    repository.translate("初めまして。\n\nhttps://example.org/lyrics\n\nありがとう。"))
+                assertEquals(2, server.requestCount)
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun invalidOrTruncatedTranslationIsNotCachedAndCanBeRetried() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("未完成", "length")))
+                server.enqueue(MockResponse().setBody(answer("谢谢")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/"))
+                assertTrue(runCatching { repository.translate("ありがとう") }.exceptionOrNull() is TranslationException)
+                assertEquals("谢谢", repository.translate("ありがとう"))
+                assertEquals(2, server.requestCount)
+                listOf("{}", "not json", answer(""), answer("<think>unfinished")).forEach {
+                    assertTrue(runCatching { TranslationRepository.parseTranslation(it) }.exceptionOrNull() is TranslationException)
+                }
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun retriesWaitForServerRetryAfterInsteadOfHammeringService() = runBlocking {
+        val cache = directory()
+        var now = 1_000L
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "90"))
+                server.enqueue(MockResponse().setBody(answer("歌曲")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/"), now = { now })
+                assertTrue(runCatching { repository.translate("曲") }.exceptionOrNull() is TranslationException)
+                assertTrue(runCatching { repository.translate("曲") }.exceptionOrNull() is TranslationException)
+                assertEquals(1, server.requestCount)
+                now += 90_000L
+                assertEquals("歌曲", repository.translate("曲"))
+                assertEquals(2, server.requestCount)
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun invalidCacheEntryDoesNotBlockTranslationAndCacheIsBounded() {
+        val directory = directory()
+        try {
+            val cache = TranslationCache(directory, maxEntries = 2)
+            cache.put("a", "甲")
+            cache.put("b", "乙")
+            cache.put("c", "丙")
+            assertTrue(directory.listFiles().orEmpty().size <= 2)
+            directory.listFiles().orEmpty().forEach { it.writeText("bad json") }
+            assertNull(TranslationCache(directory).get("c"))
+            cache.clear()
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
+            assertNull(cache.get("a"))
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun translationMustKeepSourceUrls() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("歌词请见此处：https://wrong.example/")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/"))
+                val error = runCatching { repository.translate("歌詞はこちら：https://example.org/lyrics") }.exceptionOrNull()
+                assertTrue(error is TranslationException)
+                assertTrue(error?.message.orEmpty().contains("链接"))
+                assertTrue(cache.listFiles().orEmpty().isEmpty())
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun peekCachedReturnsMemoryHitAndDiskIndexEvictsOldestAcrossInstances() = runBlocking {
+        val cacheDir = directory()
+        val diskCacheDir = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("测试标题")))
+                val repository = TranslationRepository(cacheDir, endpoint = server.url("/"))
+                assertNull(repository.peekCached("テストタイトル"))
+                assertEquals("测试标题", repository.translate("テストタイトル"))
+                assertEquals("测试标题", repository.peekCached("テストタイトル"))
+                assertEquals(1, server.requestCount)
+            }
+            val cache = TranslationCache(diskCacheDir, maxEntries = 2)
+            cache.put("first", "一")
+            cache.put("second", "二")
+            assertEquals("一", cache.peekMemory("first"))
+            cache.put("third", "三")
+            assertEquals(2, diskCacheDir.listFiles().orEmpty().size)
+            val reopened = TranslationCache(diskCacheDir, maxEntries = 2)
+            assertNull(reopened.get("first"))
+            assertEquals("二", reopened.get("second"))
+            assertEquals("三", reopened.get("third"))
+        } finally {
+            cacheDir.deleteRecursively()
+            diskCacheDir.deleteRecursively()
+        }
+    }
+}

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72"><rect x="18" y="18" width="72" height="72" fill="#000000"/>
+<path d="M44,26 L54,35 L64,26" fill="none" fill-rule="nonzero" stroke="#FFF7ED" stroke-width="3.5" stroke-linecap="round"/>
+<path d="M35,34 L73,34 Q83,34 83,44 L83,65 Q83,75 73,75 L35,75 Q25,75 25,65 L25,44 Q25,34 35,34 Z M36,40 Q31,40 31,45 L31,64 Q31,69 36,69 L69,69 Q74,69 74,64 L74,45 Q74,40 69,40 Z" fill="#FFF7ED" fill-rule="evenodd"/>
+<path d="M36,74 L33,78 M72,74 L75,78" fill="none" fill-rule="nonzero" stroke="#FFF7ED" stroke-width="4" stroke-linecap="round"/>
+<path d="M39,55 L40,44 Q40,42 42,43 L49,48 Q53,46.5 57,48 L64,43 Q66,42 66,44 L67,55 Q69,62 63,65 Q59,68 53,68 Q46,68 42,65 Q36,62 39,55 Z" fill="#FFF7ED" fill-rule="nonzero"/>
+<path d="M42,46 L43,51 L47,49 Z M63,46 L59,49 L64,51 Z" fill="#F5AAB8" fill-rule="nonzero"/>
+<path d="M47,53 Q48.5,53 48.5,55 Q48.5,57 47,57 Q45.5,57 45.5,55 Q45.5,53 47,53 Z M59,53 Q60.5,53 60.5,55 Q60.5,57 59,57 Q57.5,57 57.5,55 Q57.5,53 59,53 Z" fill="#151515" fill-rule="nonzero"/>
+<path d="M42,57 Q45,57 45,58.5 Q45,60 42,60 Q40,60 40,58.5 Q40,57 42,57 Z M64,57 Q66,57 66,58.5 Q66,60 64,60 Q61,60 61,58.5 Q61,57 64,57 Z M51,58 L55,58 Q55.5,58 55,58.7 L53,60 L51,58.7 Q50.5,58 51,58 Z" fill="#F5AAB8" fill-rule="nonzero"/>
+<path d="M53,60 L53,61 Q51,64 49,61 M53,61 Q55,64 57,61" fill="none" fill-rule="nonzero" stroke="#151515" stroke-width="1.25" stroke-linecap="round"/>
+<path d="M44,65 Q47,63 49,66 L49,69 Q49,71 46,71 Q43,71 43,69 Z M57,66 Q59,63 62,65 L63,69 Q63,71 60,71 Q57,71 57,69 Z" fill="#FFF7ED" fill-rule="nonzero"/>
+<path d="M78,49 Q79.5,49 79.5,50.5 Q79.5,52 78,52 Q76.5,52 76.5,50.5 Q76.5,49 78,49 Z" fill="#F5AAB8" fill-rule="nonzero"/>
+<path d="M77,57 L79,57 M77,61 L79,61" fill="none" fill-rule="nonzero" stroke="#151515" stroke-width="1.4" stroke-linecap="round"/>
+</svg>
