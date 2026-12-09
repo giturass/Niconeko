@@ -43,7 +43,7 @@ class TranslationRepository(
         connectTimeoutSeconds = 15,
         readTimeoutSeconds = 45,
         callTimeoutSeconds = 60,
-    ).retryOnConnectionFailure(false).build(),
+    ).build(),
     private val endpoint: HttpUrl = ENDPOINT.toHttpUrl(),
     private val now: () -> Long = System::currentTimeMillis,
 ) {

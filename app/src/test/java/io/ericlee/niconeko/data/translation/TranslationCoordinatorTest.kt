@@ -66,6 +66,7 @@ class TranslationCoordinatorTest {
             },
         )
         coordinator.translate("first")
+        testScheduler.runCurrent()
         coordinator.translate("normal")
         coordinator.translate("urgent", priority = true)
         testScheduler.runCurrent()
