@@ -8,12 +8,12 @@ class DanmakuLayoutTest {
 
     @Test fun `sanitizes newlines precomputes colors and filters blocked or invalid comments`() {
         val comments = listOf(
-            DanmakuComment("1", 1000L, "hello\nworld", listOf("red")),
-            DanmakuComment("2", 2000L, "spoiler text", listOf("cyan")),
-            DanmakuComment("3", 3000L, "   ", emptyList()),
-            DanmakuComment("4", 4000L, "low score", emptyList(), score = -20000),
-            DanmakuComment("5", 5000L, "x".repeat(161), emptyList()),
-            DanmakuComment("6", 1500L, "default white", emptyList()),
+            DanmakuComment("1", "hello\nworld", 1000L, listOf("red")),
+            DanmakuComment("2", "spoiler text", 2000L, listOf("cyan")),
+            DanmakuComment("3", "   ", 3000L, emptyList()),
+            DanmakuComment("4", "low score", 4000L, emptyList(), score = -20000),
+            DanmakuComment("5", "x".repeat(161), 5000L, emptyList()),
+            DanmakuComment("6", "default white", 1500L, emptyList()),
         )
         val layout = layoutDanmaku(
             comments = comments,
@@ -36,11 +36,11 @@ class DanmakuLayoutTest {
 
     @Test fun `separates colliding comments into distinct lanes and places fixed top and bottom`() {
         val comments = listOf(
-            DanmakuComment("s1", 1000L, "scrolling one", emptyList()),
-            DanmakuComment("s2", 1100L, "scrolling two", emptyList()),
-            DanmakuComment("t1", 1000L, "top one", listOf("ue")),
-            DanmakuComment("t2", 1500L, "top two", listOf("ue")),
-            DanmakuComment("b1", 1000L, "bottom one", listOf("shita")),
+            DanmakuComment("s1", "scrolling one", 1000L, emptyList()),
+            DanmakuComment("s2", "scrolling two", 1100L, emptyList()),
+            DanmakuComment("t1", "top one", 1000L, listOf("ue")),
+            DanmakuComment("t2", "top two", 1500L, listOf("ue")),
+            DanmakuComment("b1", "bottom one", 1000L, listOf("shita")),
         )
         val layout = layoutDanmaku(
             comments = comments,
@@ -67,7 +67,7 @@ class DanmakuLayoutTest {
 
     @Test fun `empty comments or zero viewport produces empty layout`() {
         assertTrue(layoutDanmaku(emptyList(), emptySet(), 1f, 800f, 4, 24f, { 10f }).isEmpty())
-        val sample = listOf(DanmakuComment("1", 1000L, "hi", emptyList()))
+        val sample = listOf(DanmakuComment("1", "hi", 1000L, emptyList()))
         assertTrue(layoutDanmaku(sample, emptySet(), 1f, 0f, 4, 24f, { 10f }).isEmpty())
         assertTrue(layoutDanmaku(sample, emptySet(), 1f, 800f, 0, 24f, { 10f }).isEmpty())
     }
