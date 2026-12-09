@@ -28,7 +28,7 @@ data class CreatorPresentation(
 fun rememberCreator(video: Video, waitMillis: Long = 0, enabled: Boolean = true,
     model: CreatorViewModel = viewModel()): CreatorPresentation {
     var attempt by remember(video.id) { mutableIntStateOf(0) }
-    val retry = remember(video.id) { { attempt++ } }
+    val retry: () -> Unit = remember(video.id) { { attempt++ } }
     val known = remember(video.id, video.creator, model) {
         video.creator?.takeIf { it.isValid && it.name.isNotBlank() } ?: model.peekCached(video)
     }
