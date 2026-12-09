@@ -58,6 +58,7 @@ import io.ericlee.niconeko.ui.actions.FavoritePickerSheet
 import io.ericlee.niconeko.ui.actions.VideoActionLoginDialog
 import io.ericlee.niconeko.ui.actions.MyAccountScreen
 import io.ericlee.niconeko.ui.actions.AccountLibraryScreen
+import io.ericlee.niconeko.ui.history.WatchHistoryScreen
 import io.ericlee.niconeko.ui.creator.rememberCreator
 import io.ericlee.niconeko.ui.creator.CreatorPresentation
 import io.ericlee.niconeko.ui.creator.CreatorProfileScreen
@@ -73,7 +74,7 @@ private enum class Destination(val label: String, val symbol: NicoSymbol) {
     Activity("动态", NicoSymbol.Activity), My("我的", NicoSymbol.Person),
 }
 
-private enum class MyPage { Account, Favorites, WatchLater, Settings }
+private enum class MyPage { Account, History, Favorites, WatchLater, Settings }
 
 @Composable
 fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationViewModel = viewModel()) {
@@ -96,11 +97,13 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     var showAccountSheet by remember { mutableStateOf(false) }
     var showLogin by remember { mutableStateOf(false) }
     val account by model.account.collectAsStateWithLifecycle()
+    LaunchedEffect(account.revision) { homeGrid.scrollToItem(0) }
     val follow by model.follow.collectAsStateWithLifecycle()
     val videoActions by model.videoActions.collectAsStateWithLifecycle()
     val favoriteDialog by model.favoriteDialog.collectAsStateWithLifecycle()
     val actionFeedback by model.actionFeedback.collectAsStateWithLifecycle()
     val remoteLibrary by model.remoteLibrary.collectAsStateWithLifecycle()
+    val watchHistory by model.watchHistory.collectAsStateWithLifecycle()
     val actionSnackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val inPictureInPicture = rememberPictureInPictureMode()
@@ -122,6 +125,8 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
         myPage == MyPage.WatchLater -> "WatchLater"
         else -> null
     }
+    val showingHistory = destination == Destination.My && myPage == MyPage.History &&
+        !searching && profile == null && (video == null || minimized) && !inPictureInPicture
     val creator = video?.let {
         if (it.isLive) CreatorPresentation(creator = it.creator?.takeIf(Creator::isValid))
         else rememberCreator(it, enabled = !minimized && !inPictureInPicture)
@@ -140,17 +145,25 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     LaunchedEffect(activeLibraryKind, account.revision) {
         model.selectRemoteLibrary(activeLibraryKind)
     }
+    LaunchedEffect(showingHistory, account.revision) { model.selectWatchHistory(showingHistory) }
     val activeActionsVideo by rememberUpdatedState(video?.takeIf { !it.isLive && !minimized && !inPictureInPicture })
     val showingLiveFeed by rememberUpdatedState(destination == Destination.Home && homeLive && !searching && profile == null && (video == null || minimized))
+    val showingHomeFeed by rememberUpdatedState(destination == Destination.Home && !homeLive && !searching && profile == null && (video == null || minimized))
+    val resumedHistory by rememberUpdatedState(showingHistory)
     val resumedLibraryKind by rememberUpdatedState(activeLibraryKind)
     DisposableEffect(model, actionLifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> { model.cancelVideoActions(); model.cancelRemoteLibrary(); model.cancelLive() }
+                Lifecycle.Event.ON_STOP -> {
+                    model.cancelVideoActions(); model.cancelRemoteLibrary(); model.cancelLive()
+                    model.cancelHome(); model.cancelWatchHistory()
+                }
                 Lifecycle.Event.ON_START -> {
                     activeActionsVideo?.let(model::refreshVideoActions)
                     if (resumedLibraryKind != null) model.refreshRemoteLibrary()
                     if (showingLiveFeed) model.resumeLive()
+                    if (showingHomeFeed) model.resumeHome()
+                    if (resumedHistory) model.selectWatchHistory(true)
                 }
                 else -> Unit
             }
@@ -166,6 +179,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     }
     DisposableEffect(model) { onDispose {
         model.clearCreator(); model.selectVideoActions(null); model.selectRemoteLibrary(null); model.cancelLive()
+        model.cancelHome(); model.cancelWatchHistory()
     } }
     val openVideo: (Video) -> Unit = {
         translationModel.cancelPending()
@@ -306,6 +320,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                                                 gridState = if (searching) searchGrid else homeGrid,
                                                 onBack = { searching = false },
                                                 genres = genres, onRetryGenres = model::refreshGenres,
+                                                recommendations = !searching && account.hasSession,
                                             )
                                             }
                                         }
@@ -313,6 +328,13 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                                             model::setThemeMode, model::setDynamicColor, model::setAutoTranslate,
                                             model::setCompactCards, translationModel::clearCache, clearingTranslations,
                                             onBack = { myPage = MyPage.Account })
+                                        destination == Destination.My && myPage == MyPage.History -> WatchHistoryScreen(
+                                            state = watchHistory, account = account, settings = settings,
+                                            translationModel = translationModel, favorites = favorites, watchLater = watchLater,
+                                            onBack = { myPage = MyPage.Account }, onLogin = { showLogin = true },
+                                            onRefresh = model::refreshWatchHistory, onLoadMore = model::loadMoreWatchHistory,
+                                            onOpen = openVideo, onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
+                                        )
                                         destination == Destination.My && myPage != MyPage.Account -> AccountLibraryScreen(
                                             kind = myPage.name, state = remoteLibrary,
                                             account = account, settings = settings, translationModel = translationModel,
@@ -325,6 +347,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                                         )
                                         destination == Destination.My -> MyAccountScreen(account,
                                             onLogin = { showLogin = true }, onLogout = model::logout,
+                                            onHistory = { myPage = MyPage.History },
                                             onFavorites = { myPage = MyPage.Favorites },
                                             onWatchLater = { myPage = MyPage.WatchLater },
                                             onSettings = { myPage = MyPage.Settings })
@@ -355,7 +378,6 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                         actionState = videoActions[video.id],
                         onToggleLike = { model.toggleLike(video) },
                         onRefreshActions = { model.refreshVideoActions(video) },
-                        onPlaybackStarted = { model.recordWatch(video) },
                         translationModel = translationModel, autoTranslate = settings.autoTranslate,
                         isWatchLater = watchLater.any { it.id == video.id },
                         onToggleWatchLater = { model.toggleWatchLater(video) },
@@ -431,6 +453,7 @@ private fun FeedScreen(
     gridState: LazyGridState,
     onBack: () -> Unit,
     genres: GenresState, onRetryGenres: () -> Unit,
+    recommendations: Boolean = false,
 ) {
     var query by rememberSaveable { mutableStateOf(feed.query) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -516,7 +539,7 @@ private fun FeedScreen(
                 }
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        if (!recommendations) item(span = { GridItemSpan(maxLineSpan) }) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box {
@@ -554,19 +577,20 @@ private fun FeedScreen(
         }
         if (feed.loading) item(span = { GridItemSpan(maxLineSpan) }) {
             Box(Modifier.fillMaxWidth().padding(60.dp), contentAlignment = Alignment.Center) {
-                Text("正在寻找好作品…", style = MaterialTheme.typography.bodyMedium)
+                CircularProgressIndicator()
             }
         }
         if (!feed.loading && feed.videos.isEmpty() && feed.error == null) item(span = { GridItemSpan(maxLineSpan) }) {
-            EmptyPanel(NicoSymbol.Search, if (searchMode && feed.query.isBlank()) "想看点什么？" else "还没有找到",
-                if (searchMode && feed.query.isBlank()) "输入关键词，或选择上方的中文兴趣词。" else "试试日文原标题，或切换到「全部」分类。")
+            EmptyPanel(NicoSymbol.Search,
+                if (recommendations) "暂无推荐" else if (searchMode && feed.query.isBlank()) "想看点什么？" else "还没有找到",
+                if (recommendations) "" else if (searchMode && feed.query.isBlank()) "输入关键词，或选择上方的中文兴趣词。" else "试试日文原标题，或切换到「全部」分类。")
         }
         items(feed.videos, key = { it.id }) { item ->
             TranslatedVideoCard(item, item.id in savedIds, item.id in queuedIds, settings.compactCards,
                 settings.autoTranslate, translationModel, { onOpen(item) }, { onSave(item) }, { onQueue(item) })
         }
         if (feed.error != null) item(span = { GridItemSpan(maxLineSpan) }) {
-            EmptyPanel(NicoSymbol.Tv, "暂时无法获取视频", feed.error) {
+            EmptyPanel(NicoSymbol.Tv, if (recommendations) "推荐加载失败" else "暂时无法获取视频", feed.error) {
                 Button(onClick = if (feed.videos.isEmpty()) onRefresh else onLoadMore) { Text("重试") }
             }
         } else if (feed.hasMore && !feed.loading) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -645,9 +669,6 @@ private fun SettingsScreen(settings: AppSettings, onTheme: (ThemeMode) -> Unit, 
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Text("观看历史与偏好保存在本机；账号收藏和稍后再看直接同步 Niconico。",
-                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     if (showThemePicker) AlertDialog(onDismissRequest = { showThemePicker = false },

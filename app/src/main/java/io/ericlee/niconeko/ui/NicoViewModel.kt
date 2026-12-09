@@ -5,7 +5,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.ericlee.niconeko.data.FeedController
-import io.ericlee.niconeko.data.LocalLibrary
+import io.ericlee.niconeko.data.preferences.AppPreferences
 import io.ericlee.niconeko.data.NetworkClient
 import io.ericlee.niconeko.data.SnapshotRepository
 import io.ericlee.niconeko.data.ThemeMode
@@ -21,6 +21,13 @@ import io.ericlee.niconeko.data.actions.VideoActionRepository
 import io.ericlee.niconeko.data.actions.RemoteLibraryController
 import io.ericlee.niconeko.data.live.LiveDiscoveryRepository
 import io.ericlee.niconeko.data.live.LiveFeedController
+import io.ericlee.niconeko.data.recommendations.RecommendationsController
+import io.ericlee.niconeko.data.recommendations.RecommendationsRepository
+import io.ericlee.niconeko.data.history.WatchHistoryController
+import io.ericlee.niconeko.data.history.WatchHistoryRepository
+import io.ericlee.niconeko.data.history.WatchHistoryState
+import io.ericlee.niconeko.data.FeedState
+import io.ericlee.niconeko.data.live.LiveFeedState
 import io.ericlee.niconeko.data.community.*
 import io.ericlee.niconeko.data.genres.*
 import kotlinx.coroutines.CancellationException
@@ -29,19 +36,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class NicoViewModel(application: Application) : AndroidViewModel(application) {
-    private val library = LocalLibrary(application.getSharedPreferences("niconeko", Context.MODE_PRIVATE))
+    private val preferences = AppPreferences(application.getSharedPreferences("niconeko", Context.MODE_PRIVATE))
     private val repository = SnapshotRepository()
     private val controller = FeedController(repository, viewModelScope)
     private val searchController = FeedController(repository, viewModelScope)
-    private val liveController = LiveFeedController(viewModelScope, LiveDiscoveryRepository())
-    val liveFeed = liveController.state
-
     private val accountRepository = AccountRepository(application)
+    private val liveController = LiveFeedController(viewModelScope, LiveDiscoveryRepository(), accountRepository::sessionCookie)
+    private val recommendationsController = RecommendationsController(viewModelScope,
+        RecommendationsRepository(accountRepository::sessionCookie))
+    private val historyController = WatchHistoryController(viewModelScope,
+        WatchHistoryRepository(accountRepository::sessionCookie))
     private val actionRepository = VideoActionRepository(accountRepository::sessionCookie)
     private val remoteLibraryController: RemoteLibraryController = RemoteLibraryController(viewModelScope,
         actionRepository, ::onRemoteLibraryChanged)
@@ -61,6 +71,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     val follow = followController.state
     private var accountJob: Job? = null
     private var activePage = ""
+    private var homePaused = false
     private var searchRequested = false
     private val genresRepository = GenresRepository()
     private val mutableGenres = MutableStateFlow(GenresState())
@@ -70,27 +81,48 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     val ranking = rankingController.state
     val activities = activityController.state
 
-    val feed = controller.state
+    val feed = combine(account, controller.state, recommendationsController.state) { account, publicFeed, recommendations ->
+        if (!account.hasSession) publicFeed
+        else if (account.revision == recommendations.accountRevision) recommendations.feed else FeedState(loading = true)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, controller.state.value)
+    val liveFeed = combine(account, liveController.state) { account, live ->
+        if (account.revision == live.accountRevision) live else LiveFeedState(loading = true)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, LiveFeedState())
+    val watchHistory = combine(account, historyController.state) { account, history ->
+        if (account.revision == history.accountRevision) history
+        else WatchHistoryState(loading = account.hasSession, requiresLogin = !account.hasSession)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, WatchHistoryState())
     val searchFeed = searchController.state
-    // Old device-only bookmarks are retained on disk, but never shown as account confirmations.
     val favorites = videoActions.map { states -> states.values.filter { it.favorite == true }.map { it.video } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val history = library.history
     val watchLater = videoActions.map { states -> states.values.filter { it.watchLater == true }.map { it.video } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val searchHistory = library.searchHistory
-    val settings = library.settings
+    val searchHistory = preferences.searchHistory
+    val settings = preferences.settings
 
     init {
         refreshAccount()
         refreshGenres()
         viewModelScope.launch {
             account.map { it.revision }.distinctUntilChanged().collect {
-                actionController.accountChanged(account.value.revision, account.value.hasSession)
-                remoteLibraryController.accountChanged(account.value.revision, account.value.hasSession)
+                val snapshot = account.value
+                actionController.accountChanged(snapshot.revision, snapshot.hasSession)
+                remoteLibraryController.accountChanged(snapshot.revision, snapshot.hasSession)
+                liveController.accountChanged(snapshot.revision, snapshot.hasSession)
+                recommendationsController.accountChanged(snapshot.revision, snapshot.hasSession)
+                historyController.accountChanged(snapshot.revision, snapshot.hasSession)
+                if (activePage == "Home" && !homePaused) {
+                    if (snapshot.hasSession) {
+                        controller.cancel()
+                        recommendationsController.activate()
+                    } else {
+                        recommendationsController.cancel()
+                        if (controller.state.value.videos.isEmpty() && !controller.state.value.loading) controller.refresh()
+                    }
+                }
                 activityController.reset()
-                followController.select(selectedCreator, account.value.revision, account.value.hasSession)
-                if (activePage == "Activity" && account.value.hasSession) activityController.refresh()
+                followController.select(selectedCreator, snapshot.revision, snapshot.hasSession)
+                if (activePage == "Activity" && snapshot.hasSession) activityController.refresh()
             }
         }
     }
@@ -123,17 +155,28 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun activatePage(page: String) {
         activePage = page
-        if (page != "Home") controller.cancel()
+        val currentAccount = account.value
+        if (page != "Home") { controller.cancel(); recommendationsController.cancel() }
         if (page != "Search") searchController.cancel()
         if (page != "Ranking") rankingController.cancel()
         if (page != "Activity") activityController.cancel()
         if (page != "Live") liveController.cancel()
         when (page) {
-            "Home" -> if (feed.value.videos.isEmpty() && !feed.value.loading) controller.refresh()
+            "Home" -> {
+                homePaused = false
+                if (currentAccount.hasSession) {
+                    controller.cancel()
+                    recommendationsController.accountChanged(currentAccount.revision, true)
+                    recommendationsController.activate()
+                } else {
+                    recommendationsController.cancel()
+                    if (controller.state.value.videos.isEmpty() && !controller.state.value.loading) controller.refresh()
+                }
+            }
             "Ranking" -> if (ranking.value.videos.isEmpty() && !ranking.value.loading) rankingController.refresh()
             "Activity" -> if (account.value.hasSession && activities.value.activities.isEmpty() && !activities.value.loading) activityController.refresh()
             "Search" -> if (searchRequested && searchFeed.value.videos.isEmpty() && !searchFeed.value.loading) searchController.refresh()
-            "Live" -> liveController.activate()
+            "Live" -> resumeLive()
         }
     }
     fun selectRankingTerm(term: RankingTerm) = rankingController.selectTerm(term)
@@ -170,27 +213,39 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun search(query: String) {
         searchRequested = true
-        library.recordSearch(query)
+        preferences.recordSearch(query)
         searchController.search(query)
     }
     fun searchAll(query: String) {
         searchRequested = true
-        library.recordSearch(query)
+        preferences.recordSearch(query)
         searchController.search(query, resetCategory = true)
     }
     fun selectSearchCategory(category: String) { if (validCategory(category)) searchController.selectCategory(category) }
-    fun searchLive(query: String) = liveController.submit(query)
-    fun refreshLive() = liveController.refresh()
-    fun loadMoreLive() = liveController.loadMore()
+    private fun syncLiveAccount() {
+        val currentAccount = account.value
+        liveController.accountChanged(currentAccount.revision, currentAccount.hasSession)
+    }
+    fun searchLive(query: String) { syncLiveAccount(); liveController.submit(query) }
+    fun refreshLive() { syncLiveAccount(); liveController.refresh() }
+    fun loadMoreLive() { syncLiveAccount(); liveController.loadMore() }
     fun cancelLive() = liveController.cancel()
-    fun resumeLive() = liveController.activate()
+    fun resumeLive() { syncLiveAccount(); liveController.activate() }
     fun selectSearchSort(sort: VideoSort) = searchController.selectSort(sort)
     fun refreshSearch() = searchController.refresh()
     fun loadMoreSearch() = searchController.loadMore()
-    fun selectCategory(category: String) { if (validCategory(category)) controller.selectCategory(category) }
-    fun selectSort(sort: VideoSort) = controller.selectSort(sort)
-    fun refresh() = controller.refresh()
-    fun loadMore() = controller.loadMore()
+    fun selectCategory(category: String) { if (!account.value.hasSession && validCategory(category)) controller.selectCategory(category) }
+    fun selectSort(sort: VideoSort) { if (!account.value.hasSession) controller.selectSort(sort) }
+    fun refresh() {
+        val currentAccount = account.value
+        if (currentAccount.hasSession) {
+            recommendationsController.accountChanged(currentAccount.revision, true)
+            recommendationsController.refresh()
+        } else controller.refresh()
+    }
+    fun loadMore() { if (account.value.hasSession) recommendationsController.loadMore() else controller.loadMore() }
+    fun cancelHome() { homePaused = true; controller.cancel(); recommendationsController.cancel() }
+    fun resumeHome() { if (activePage == "Home") activatePage("Home") }
     fun selectVideoActions(video: Video?) {
         actionController.accountChanged(account.value.revision, account.value.hasSession)
         actionController.select(video)
@@ -209,6 +264,14 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshRemoteLibrary() = remoteLibraryController.refresh()
     fun loadMoreRemoteLibrary() = remoteLibraryController.loadMore()
     fun cancelRemoteLibrary() = remoteLibraryController.cancel()
+    fun selectWatchHistory(active: Boolean) {
+        val currentAccount = account.value
+        historyController.accountChanged(currentAccount.revision, currentAccount.hasSession)
+        historyController.select(active)
+    }
+    fun refreshWatchHistory() = historyController.refresh()
+    fun loadMoreWatchHistory() = historyController.loadMore()
+    fun cancelWatchHistory() = historyController.select(false)
     fun toggleLike(video: Video) {
         actionController.accountChanged(account.value.revision, account.value.hasSession)
         actionController.toggleLike(video)
@@ -227,17 +290,15 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun dismissFavoriteDialog() = actionController.dismissFavoriteDialog()
     fun dismissFeedback() = actionController.dismissFeedback()
-    fun recordWatch(video: Video) = library.recordWatch(video)
-    fun clearHistory() = library.clearHistory()
     fun toggleWatchLater(video: Video) {
         actionController.accountChanged(account.value.revision, account.value.hasSession)
         actionController.toggleWatchLater(video)
     }
-    fun clearSearchHistory() = library.clearSearchHistory()
-    fun setThemeMode(mode: ThemeMode) = library.setThemeMode(mode)
-    fun setDynamicColor(enabled: Boolean) = library.setDynamicColor(enabled)
-    fun setAutoTranslate(enabled: Boolean) = library.setAutoTranslate(enabled)
-    fun setCompactCards(enabled: Boolean) = library.setCompactCards(enabled)
+    fun clearSearchHistory() = preferences.clearSearchHistory()
+    fun setThemeMode(mode: ThemeMode) = preferences.setThemeMode(mode)
+    fun setDynamicColor(enabled: Boolean) = preferences.setDynamicColor(enabled)
+    fun setAutoTranslate(enabled: Boolean) = preferences.setAutoTranslate(enabled)
+    fun setCompactCards(enabled: Boolean) = preferences.setCompactCards(enabled)
 }
 
 data class GenresState(val items: List<VideoGenre> = emptyList(), val loading: Boolean = false, val error: String? = null)

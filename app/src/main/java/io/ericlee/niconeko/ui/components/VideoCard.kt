@@ -132,14 +132,15 @@ internal fun VideoThumbnail(url: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun EmptyPanel(symbol: NicoSymbol, title: String, subtitle: String, action: (@Composable () -> Unit)? = null) {
+fun EmptyPanel(symbol: NicoSymbol, title: String, subtitle: String = "", action: (@Composable () -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 44.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
             NicoIcon(symbol, modifier = Modifier.padding(22.dp).size(32.dp))
         }
         Text(title, style = MaterialTheme.typography.titleLarge)
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         action?.invoke()
     }

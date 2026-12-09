@@ -29,12 +29,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 internal fun MyAccountScreen(account: AccountState, onLogin: () -> Unit, onLogout: () -> Unit,
-    onFavorites: () -> Unit, onWatchLater: () -> Unit, onSettings: () -> Unit) {
+    onHistory: () -> Unit, onFavorites: () -> Unit, onWatchLater: () -> Unit, onSettings: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("我的", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         AccountCard(account, onLogin, onLogout)
+        MyPageEntry(NicoSymbol.History, "观看记录", onHistory)
         MyPageEntry(NicoSymbol.Bookmark, "收藏", onFavorites)
         MyPageEntry(NicoSymbol.History, "稍后再看", onWatchLater)
         MyPageEntry(NicoSymbol.Settings, "设置", onSettings)

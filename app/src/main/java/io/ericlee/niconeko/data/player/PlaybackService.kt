@@ -35,7 +35,6 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.ericlee.niconeko.MainActivity
 import io.ericlee.niconeko.R
 import io.ericlee.niconeko.data.Video
-import io.ericlee.niconeko.data.LocalLibrary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -231,8 +230,6 @@ internal class PlaybackSession(
     private var attemptedLiveSeat = false
     private var liveStateJob: Job? = null
     private var installedLiveUrl: String? = null
-    private var playbackReported = false
-    private val libraryPreferences = context.getSharedPreferences("niconeko", Context.MODE_PRIVATE)
     private val liveRecovery = if (isLive) LivePlaybackRecovery(scope, SystemClock::elapsedRealtime,
         connect = ::connectLive,
         onConnecting = { connecting ->
@@ -285,10 +282,6 @@ internal class PlaybackSession(
             addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     liveRecovery?.onPlayingChanged(isPlaying)
-                    if (isPlaying && !playbackReported && !isLive) {
-                        playbackReported = true
-                        scope.launch(Dispatchers.IO) { LocalLibrary.recordWatchOnly(libraryPreferences, video) }
-                    }
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     if (closed) return

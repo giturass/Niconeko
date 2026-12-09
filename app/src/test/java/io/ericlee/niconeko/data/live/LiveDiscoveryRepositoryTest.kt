@@ -27,6 +27,69 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveDiscoveryRepositoryTest {
+    @Test fun `signed in recommendations use official account recipe and only the selected cookie`() = runBlocking {
+        MockWebServer().use { server ->
+            val client = OkHttpClient.Builder().cookieJar(object : CookieJar {
+                override fun loadForRequest(url: HttpUrl) = listOf(Cookie.Builder().name("user_session")
+                    .value("user_session_wrong_account").hostOnlyDomain(url.host).build())
+                override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = Unit
+            }).build()
+            server.enqueue(json(recommend()))
+            val result = repository(server, client).feed(sessionCookie = "user_session_selected_account")
+            assertEquals(1, result.programs.size)
+            val request = server.takeRequest()
+            assertEquals("live_top", request.requestUrl?.queryParameter("recipe"))
+            assertEquals("1", request.requestUrl?.queryParameter("v"))
+            assertEquals("nicolive", request.requestUrl?.queryParameter("site"))
+            assertEquals("true", request.requestUrl?.queryParameter("content_meta"))
+            assertEquals("9", request.requestUrl?.queryParameter("frontend_id"))
+            assertEquals("user_session=user_session_selected_account", request.getHeader("Cookie"))
+        }
+    }
+
+    @Test fun `signed in search retains original query and selected cookie`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(json(search()))
+            repository(server).feed("音乐", sessionCookie = "user_session_selected_account")
+            val request = server.takeRequest()
+            assertEquals("音乐", request.requestUrl?.queryParameter("keyword"))
+            assertEquals("user_session=user_session_selected_account", request.getHeader("Cookie"))
+        }
+    }
+
+    @Test fun `account recommendation denial is surfaced without falling back to guest recommendations`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertTrue(runCatching { repository(server).feed(sessionCookie = "user_session_selected_account") }
+                .exceptionOrNull() is LiveDiscoveryException)
+            assertEquals(1, server.requestCount)
+            assertEquals("live_top", server.takeRequest().requestUrl?.queryParameter("recipe"))
+        }
+    }
+
+    @Test fun `malformed session never becomes a network cookie or guest fallback`() = runBlocking {
+        MockWebServer().use { server ->
+            for (session in listOf("user_session_test\nsecret", "garbage", "user_session=a; user_session=b")) {
+                val error = runCatching { repository(server).feed(sessionCookie = session) }.exceptionOrNull()
+                assertTrue(error is LiveDiscoveryException)
+                assertTrue((error as LiveDiscoveryException).requiresLogin)
+                assertFalse(error.toString().contains(session))
+            }
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun `account cookie is never forwarded to a redirect target`() = runBlocking {
+        MockWebServer().use { server ->
+            MockWebServer().use { target ->
+                server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", target.url("/unexpected")))
+                assertTrue(runCatching { repository(server).feed(sessionCookie = "user_session_selected_account") }.isFailure)
+                assertEquals(1, server.requestCount)
+                assertEquals(0, target.requestCount)
+            }
+        }
+    }
+
     @Test fun `empty query fetches true guest recommendations without any account cookie`() = runBlocking {
         MockWebServer().use { server ->
             val client = OkHttpClient.Builder().cookieJar(object : CookieJar {

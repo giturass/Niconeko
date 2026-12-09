@@ -15,10 +15,15 @@ data class LiveFeedState(
     val error: String? = null,
     val hasMore: Boolean = false,
     val totalCount: Int = 0,
+    val accountRevision: Long = Long.MIN_VALUE,
 )
 
-/** Public live discovery with cancellation and one in-flight page per visible feed. */
-class LiveFeedController(private val scope: CoroutineScope, private val source: LiveSource) {
+/** Account-aware live discovery with cancellation and one in-flight page per visible feed. */
+class LiveFeedController(
+    private val scope: CoroutineScope,
+    private val source: LiveSource,
+    private val sessionCookie: () -> String? = { null },
+) {
     private val mutableState = MutableStateFlow(LiveFeedState())
     val state = mutableState.asStateFlow()
     private var active = false
@@ -26,6 +31,19 @@ class LiveFeedController(private val scope: CoroutineScope, private val source: 
     private var generation = 0L
     private var nextPage: Int? = null
     private var job: Job? = null
+    private var accountRevision = Long.MIN_VALUE
+    private var hasSession = false
+
+    fun accountChanged(revision: Long, hasSession: Boolean) {
+        if (accountRevision == revision && this.hasSession == hasSession) return
+        accountRevision = revision
+        this.hasSession = hasSession
+        invalidate()
+        initialized = false
+        nextPage = null
+        mutableState.value = LiveFeedState(query = state.value.query, accountRevision = accountRevision)
+        if (active) refresh()
+    }
 
     fun activate() {
         active = true
@@ -36,7 +54,7 @@ class LiveFeedController(private val scope: CoroutineScope, private val source: 
         active = true
         invalidate()
         initialized = false
-        mutableState.value = LiveFeedState(query = query.trim())
+        mutableState.value = LiveFeedState(query = query.trim(), accountRevision = accountRevision)
         refresh()
     }
 
@@ -47,11 +65,14 @@ class LiveFeedController(private val scope: CoroutineScope, private val source: 
         nextPage = null
         val operation = ++generation
         val query = state.value.query
+        val signedIn = hasSession
+        val session = if (signedIn) sessionCookie() else null
         mutableState.value = state.value.copy(programs = emptyList(), loading = true, loadingMore = false,
             error = null, hasMore = false, totalCount = 0)
         job = scope.launch {
             try {
-                val result = source.feed(query, 1)
+                if (signedIn && session == null) throw LiveDiscoveryException("登录状态已变化，请刷新账号后重试。", requiresLogin = true)
+                val result = source.feed(query, 1, session)
                 if (operation != generation) return@launch
                 validateNextPage(result.nextPage, 1)
                 nextPage = result.nextPage
@@ -68,10 +89,13 @@ class LiveFeedController(private val scope: CoroutineScope, private val source: 
         val page = nextPage ?: return
         val operation = ++generation
         val query = state.value.query
+        val signedIn = hasSession
+        val session = if (signedIn) sessionCookie() else null
         mutableState.value = state.value.copy(loadingMore = true, error = null)
         job = scope.launch {
             try {
-                val result = source.feed(query, page)
+                if (signedIn && session == null) throw LiveDiscoveryException("登录状态已变化，请刷新账号后重试。", requiresLogin = true)
+                val result = source.feed(query, page, session)
                 if (operation != generation) return@launch
                 validateNextPage(result.nextPage, page)
                 val previous = state.value.programs

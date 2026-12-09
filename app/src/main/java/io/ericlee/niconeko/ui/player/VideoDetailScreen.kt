@@ -55,7 +55,6 @@ fun VideoDetailScreen(
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier,
-    onPlaybackStarted: () -> Unit = {},
     translationModel: TranslationViewModel,
     autoTranslate: Boolean,
     onTagClick: (String) -> Unit = {},
@@ -144,7 +143,6 @@ fun VideoDetailScreen(
                         onExitFullscreen = screenController::exitFullscreen,
                         onPortraitVideoChanged = { portraitVideo = it },
                         onHome = onHome,
-                        onPlaybackStarted = onPlaybackStarted,
                         sessionCookie = sessionCookie,
                         onLogin = onLogin,
                         onLiveMetadata = { title, descriptionText, provider, liveCreator ->

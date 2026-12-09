@@ -57,7 +57,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifier = Modifier,
-    onPlaybackStarted: () -> Unit = {}, sessionCookie: String? = null,
+    sessionCookie: String? = null,
     onLogin: () -> Unit = {},
     onLiveMetadata: (String, String, String, Creator?) -> Unit = { _, _, _, _ -> },
     videoTitle: String = "",
@@ -122,7 +122,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
     }
     LaunchedEffect(currentSession, videoTitle) { currentSession.updateTitle(videoTitle) }
     key(currentSession) {
-        NativePlayerContent(videoId, onRetry, modifier, onPlaybackStarted, videoTitle,
+        NativePlayerContent(videoId, onRetry, modifier, videoTitle,
             onBack, onHome, fullscreen, onToggleFullscreen, onExitFullscreen,
             onPortraitVideoChanged, danmaku, onDanmakuChange,
             minimized, onExpand, onCloseMini, currentSession, commentPostRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata)
@@ -133,7 +133,6 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: Modifier = Modifier,
-    onPlaybackStarted: () -> Unit = {},
     videoTitle: String = "",
     onBack: () -> Unit = {}, onHome: () -> Unit = onBack,
     fullscreen: Boolean, onToggleFullscreen: () -> Unit, onExitFullscreen: () -> Unit,
@@ -163,8 +162,6 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     var fit by remember { mutableStateOf(runCatching {
         PlayerVideoFit.valueOf(preferences.getString("video_fit", PlayerVideoFit.Contain.name).orEmpty())
     }.getOrDefault(PlayerVideoFit.Contain)) }
-    val playbackStartedCallback by rememberUpdatedState(onPlaybackStarted)
-    var playbackReported by remember(videoId) { mutableStateOf(false) }
     var speed by remember(session) { mutableFloatStateOf(session.player.playbackParameters.speed) }
     var quality by remember(session) { mutableIntStateOf(
         session.player.trackSelectionParameters.maxVideoHeight.takeUnless { it == Int.MAX_VALUE } ?: 0) }
@@ -230,10 +227,6 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
-                if (isPlaying && !playbackReported && !isLive) {
-                    playbackReported = true
-                    playbackStartedCallback()
-                }
             }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
@@ -297,12 +290,6 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             interaction.endBoost()
             interaction.cancelScrub()
             interaction.setLocked(false)
-        }
-    }
-    LaunchedEffect(player) {
-        if (player.isPlaying && !playbackReported && !isLive) {
-            playbackReported = true
-            playbackStartedCallback()
         }
     }
     DisposableEffect(playing, activity) {

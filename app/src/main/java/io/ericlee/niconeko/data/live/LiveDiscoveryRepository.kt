@@ -4,6 +4,7 @@ import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
 import io.ericlee.niconeko.data.NetworkClient
+import io.ericlee.niconeko.data.account.SessionCookie
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -43,8 +44,8 @@ data class LiveProgram(
 data class LivePage(val programs: List<LiveProgram>, val nextPage: Int?, val totalCount: Int)
 
 interface LiveSource {
-    /** Empty query uses the official guest recommendations; non-empty text searches on-air programs. */
-    suspend fun feed(query: String = "", page: Int = 1): LivePage
+    /** Empty query uses official account/guest recommendations; non-empty text searches on-air programs. */
+    suspend fun feed(query: String = "", page: Int = 1, sessionCookie: String? = null): LivePage
 }
 
 class LiveDiscoveryException(message: String, val requiresLogin: Boolean = false) : IOException(message)
@@ -54,18 +55,21 @@ class LiveDiscoveryRepository(
     private val recommendationEndpoint: HttpUrl = RECOMMENDATION_ENDPOINT.toHttpUrl(),
     private val searchEndpoint: HttpUrl = SEARCH_ENDPOINT.toHttpUrl(),
 ) : LiveSource {
-    // Discovery is public and intentionally uses the official guest recipe, without account cookies.
+    // A request owns its frozen identity; a shared client jar cannot substitute another account.
     private val client = client.newBuilder().cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
 
-    override suspend fun feed(query: String, page: Int): LivePage {
+    override suspend fun feed(query: String, page: Int, sessionCookie: String?): LivePage {
         currentCoroutineContext().ensureActive()
         if (query.length > 512 || query.any { it.code < 32 }) throw LiveDiscoveryException("直播关键词格式不正确或超过 512 个字符。")
         if (page !in 1..100) throw LiveDiscoveryException("直播列表分页超出可读取范围，请刷新后重试。")
         val text = query.trim()
+        val session = try { sessionCookie?.let(SessionCookie::parse) }
+        catch (_: IllegalArgumentException) { throw LiveDiscoveryException("登录凭据格式不正确，请重新登录。", requiresLogin = true) }
         if (text.isEmpty() && page != 1) throw LiveDiscoveryException("官方推荐直播不提供下一页，请刷新列表。")
         val url = if (text.isEmpty()) recommendationEndpoint.newBuilder()
-            .addQueryParameter("recipe", "live_top_guest").addQueryParameter("v", "2")
+            .addQueryParameter("recipe", if (session == null) "live_top_guest" else "live_top")
+            .addQueryParameter("v", if (session == null) "2" else "1")
             .addQueryParameter("site", "nicolive").addQueryParameter("content_meta", "true")
             .addQueryParameter("frontend_id", "9").build()
         else searchEndpoint.newBuilder().addQueryParameter("keyword", text)
@@ -74,7 +78,8 @@ class LiveDiscoveryRepository(
         val request = Request.Builder().url(url).header("User-Agent", ClientIdentity.USER_AGENT)
             .header("Accept", "application/json").header("X-Frontend-Id", "9")
             .header("X-Frontend-Version", "0").header("Origin", "https://live.nicovideo.jp")
-            .header("Referer", "https://live.nicovideo.jp/").build()
+            .header("Referer", "https://live.nicovideo.jp/")
+            .apply { session?.let { header("Cookie", "user_session=$it") } }.build()
         val root = client.newCall(request).awaitJson()
         return if (text.isEmpty()) parseRecommendedLive(root) else parseLiveSearch(root, page)
     }

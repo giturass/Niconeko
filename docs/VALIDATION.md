@@ -359,3 +359,37 @@ android.os.NetworkOnMainThreadException
 - 地区受限、付费、已删除视频的服务端错误提示。
 
 接口探测不能替代上述设备测试，也尚无与官方客户端的启动速度、功耗或卡顿率对比数据。
+
+
+## 官方观看记录与登录推荐（2026-12-10）
+
+本轮在 0.3.10 代码上完成：删除 `LocalLibrary`、本地媒体库操作及服务/界面两处观看记录写入，旧 `history` 键直接删除，不作迁移。设置与搜索历史由独立 `AppPreferences` 保存，播放器本地续播位置继续使用原播放器偏好。底栏“我的”内新增“观看记录”，位于“收藏”之前，只显示真实列表、观看时间及必要状态。
+
+观看记录接入当前官方 `GET /v2/users/me/watch/history?selectContentType=long&limit=10` 与服务端游标；登录视频首页使用官方推荐 BFF，按官网行为每次展示同一批次的 25 条；登录直播推荐改用 `live_top/v=1`，游客保持 `live_top_guest/v=2`。账号 Cookie 在启动协程前冻结，响应状态原子携带所属账号 revision，账号变化时清空并阻止迟到数据；页面退出和后台暂停会取消请求，返回时按当前页面恢复。推荐没有套用未经确认的网络分页参数，也没有登录失败后回退游客结果。
+
+公开接口和生产编译类验证（无有效账号）：
+
+| 对象 | 本轮实际结果 |
+| --- | --- |
+| 官方视频历史 `v2 / long / limit=10` | HTTP 401 / UNAUTHORIZED |
+| 官方推荐页 `responseType=json / Accept: */*` | HTTP 200，95 个真实项；`application/json` 对照请求为 406 |
+| 官方直播推荐游客配方 | HTTP 200，50 个真实项 |
+| 官方直播推荐登录配方、未携带 Cookie | HTTP 403 / FORBIDDEN |
+| 与 APK 相同的 `parseRecommendations` 编译类解析公开推荐 JSON | 95 个视频，未知计数 0，有效投稿者 95；要求登录解析同份游客响应时明确拒绝 |
+| 与 APK 相同的 `parseWatchHistoryPage` 编译类解析官方 401 JSON | `requiresLogin=true`，中文登录失效提示 |
+
+协议与当前官方源码依据见 [观看记录](WATCH_HISTORY_PROTOCOL.md)、[视频推荐](RECOMMENDATIONS_PROTOCOL.md) 和 [直播发现](LIVE_DISCOVERY_PROTOCOL.md)。生产类解析探针位于仓库外，没有读取真实凭据或写入账号；这与接口成功、单测及真机验收分别记录。
+
+本轮未持有有效账号，尚未验收登录后历史成功读取、个性化推荐或新页面真机交互。未接入应用播放写回官方历史、官方进度同步或直播官方观看记录；没有构造未经核实的写接口。读取官方历史不保证 Niconeko 内播放已写入该列表。
+
+
+本轮最终自动检查：
+
+- 在仓库外恢复 Termux JDK 21、SDK 37.1、Gradle 9.7 与原生 ARM64 aapt2；通过外部构建脚本和依赖镜像 init script 实际执行 `./gradlew testDebugUnitTest lintDebug assembleDebug`，三个任务全部成功。首次空缓存构建耗时 16 分 52 秒，未修改项目默认仓库或应用 TLS 验证。
+- 48 个测试套件、382 项单测，0 失败、0 错误、0 跳过。覆盖真实协议参数、Cookie 固定/响应隔离、账号状态归属、迟到响应、取消后恢复、历史游标/失败重试/分页上限、推荐 25 条分批，以及旧记录丢弃和独立设置/搜索持久化。
+- Kotlin / Java 编译、资源处理、Debug APK 打包通过；Android Lint 0 错误、0 致命错误、22 条建议，未禁用规则。
+- APK：`app/build/outputs/apk/debug/app-debug.apk`，19,476,138 字节（18.57 MiB）；ZIP 完整性检查通过，`aapt2 dump badging` 核实名称 Niconeko、包名 `io.ericlee.niconeko`、versionName 0.3.10、versionCode 14。
+- SHA-256：`1b7f45dde80e117b3bace5e04e94f01991d0197597d603826eba54473db3475c`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`；`git diff --check` 通过。
+
+以上为编译、JVM 行为/协议解析、静态检查和 APK 资源核对；本轮未安装或完成最终 APK 的真机播放及真实账号验收。
