@@ -558,4 +558,4 @@ GitHub 的四项 Release 签名 Secret 名称已核对存在，Android 与 Relea
 
 ## 测试分支与远端 Release 构建（2026-12-10）
 
-按用户要求将播放器控制栏与评论相关修改提交到新分支 `test/player-comments-20261210` 并推送远端。Android 工作流仅为该分支增加 push 忽略项，避免推送后自动打包 Debug APK；main 和其他分支仍使用既有检查流程。随后以该分支触发 `Release APK` 工作流，`create_release=false`，运行 Lint、单测、R8/资源压缩、签名 Release APK 打包与 apksigner 验签，上传 APK 与 SHA256SUMS，不创建版本标签或发布正式 GitHub Release。远端执行结果以对应提交的 Actions 运行和产物为准。
+按用户要求将播放器控制栏与评论相关修改提交到新分支 `test/player-comments-20261210` 并推送远端。现有 `Release APK` 工作流支持通过 workflow_dispatch 指定该分支，无需修改工作流；本分支最终保留原有 Android 与 Release 工作流配置。以该分支触发 `Release APK`，`create_release=false`，运行 Lint、单测、R8/资源压缩、签名 Release APK 打包与 apksigner 验签，上传 APK 与 SHA256SUMS，不创建版本标签或发布正式 GitHub Release。远端执行结果以对应提交的 Actions 运行和产物为准。
