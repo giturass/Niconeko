@@ -1,5 +1,6 @@
 package io.ericlee.niconeko.data
 
+import io.ericlee.niconeko.data.translation.TranslationApiConfig
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -53,6 +54,7 @@ data class AppSettings(
     val dynamicColor: Boolean = true,
     val autoTranslate: Boolean = true,
     val compactCards: Boolean = true,
+    val translationApi: TranslationApiConfig = TranslationApiConfig(),
 )
 
 data class FeedState(

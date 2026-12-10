@@ -170,4 +170,42 @@ class TranslationCoordinatorTest {
         // "flaky" was evicted from the 2-entry state map and unsubscribed flow map.
         assertNull(coordinator.stateFor("flaky").value)
     }
+
+    @Test fun `onConfigChanged cancels pending and clears errors while keeping succeeded translations`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var failTarget = true
+        val coordinator = TranslationCoordinator(
+            scope = this,
+            translateText = { text ->
+                when (text) {
+                    "ok" -> "成功"
+                    "err" -> if (failTarget) throw TranslationException("失败") else "恢复"
+                    else -> {
+                        gate.await()
+                        "等待中"
+                    }
+                }
+            },
+        )
+        coordinator.translate("ok")
+        coordinator.translate("err")
+        advanceUntilIdle()
+        assertEquals("成功", coordinator.stateFor("ok").value?.translated)
+        assertEquals("失败", coordinator.stateFor("err").value?.error)
+
+        coordinator.translate("inflight")
+        testScheduler.runCurrent()
+        assertTrue(coordinator.stateFor("inflight").value?.loading == true)
+
+        coordinator.onConfigChanged()
+        advanceUntilIdle()
+        assertEquals("成功", coordinator.stateFor("ok").value?.translated)
+        assertNull(coordinator.stateFor("err").value)
+        assertNull(coordinator.stateFor("inflight").value)
+
+        failTarget = false
+        coordinator.translate("err")
+        advanceUntilIdle()
+        assertEquals("恢复", coordinator.stateFor("err").value?.translated)
+    }
 }

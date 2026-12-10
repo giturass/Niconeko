@@ -375,6 +375,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun setDynamicColor(enabled: Boolean) = preferences.setDynamicColor(enabled)
     fun setAutoTranslate(enabled: Boolean) = preferences.setAutoTranslate(enabled)
     fun setCompactCards(enabled: Boolean) = preferences.setCompactCards(enabled)
+    fun setTranslationApi(endpoint: String, apiKey: String) = preferences.setTranslationApi(endpoint, apiKey)
 }
 
 data class GenresState(val items: List<VideoGenre> = emptyList(), val loading: Boolean = false, val error: String? = null)

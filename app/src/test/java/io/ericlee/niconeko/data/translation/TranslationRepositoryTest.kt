@@ -1,6 +1,7 @@
 package io.ericlee.niconeko.data.translation
 
 import java.io.File
+import java.net.InetAddress
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
@@ -9,8 +10,12 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -193,5 +198,87 @@ class TranslationRepositoryTest {
             cacheDir.deleteRecursively()
             diskCacheDir.deleteRecursively()
         }
+    }
+
+    @Test fun customEndpointAndApiKeySendBearerHeaderAndResetBackoffOnUpdate() = runBlocking {
+        val cache = directory()
+        var now = 1_000L
+        try {
+            MockWebServer().use { defaultServer ->
+                MockWebServer().use { customServer ->
+                    val customHost = "translate.example.test"
+                    val certificate = HeldCertificate.Builder().addSubjectAlternativeName(customHost).build()
+                    val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+                    val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+                    customServer.useHttps(serverTls.sslSocketFactory(), false)
+                    val client = OkHttpClient.Builder()
+                        .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
+                        .dns(object : Dns {
+                            override fun lookup(hostname: String): List<InetAddress> =
+                                if (hostname == customHost) listOf(InetAddress.getLoopbackAddress())
+                                else Dns.SYSTEM.lookup(hostname)
+                        })
+                        .build()
+
+                    defaultServer.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "90"))
+                    customServer.enqueue(MockResponse().setBody(answer("自定义译文")))
+                    customServer.enqueue(MockResponse().setResponseCode(401))
+
+                    val repository = TranslationRepository(
+                        cache,
+                        client = client,
+                        endpoint = defaultServer.url("/default"),
+                        now = { now },
+                    )
+                    assertTrue(runCatching { repository.translate("テスト") }.exceptionOrNull() is TranslationException)
+
+                    val customUrl = customServer.url("/v1/chat/completions").newBuilder().host(customHost).build().toString()
+                    assertTrue(repository.updateApiConfig(TranslationApiConfig(customUrl, "sk-test-token")))
+                    assertEquals("自定义译文", repository.translate("テスト"))
+                    val firstCustom = customServer.takeRequest()
+                    assertEquals("/v1/chat/completions", firstCustom.path)
+                    assertEquals("Bearer sk-test-token", firstCustom.getHeader("Authorization"))
+
+                    // Unauthorized on custom endpoint mentions API Key.
+                    val authError = runCatching { repository.translate("別のテキスト") }.exceptionOrNull()
+                    assertTrue(authError is TranslationException)
+                    assertTrue(authError?.message.orEmpty().contains("API Key"))
+
+                    // Clearing config restores default endpoint without Authorization header.
+                    defaultServer.enqueue(MockResponse().setBody(answer("默认译文")))
+                    assertTrue(repository.updateApiConfig(TranslationApiConfig()))
+                    assertEquals("默认译文", repository.translate("戻る"))
+                    assertEquals(2, defaultServer.requestCount)
+                    defaultServer.takeRequest()
+                    val secondDefault = defaultServer.takeRequest()
+                    assertNull(secondDefault.getHeader("Authorization"))
+                }
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun invalidCustomConfigFailsGracefullyWithoutNetworkCall() = runBlocking {
+        val cache = directory()
+        try {
+            val cleartextUrl = TranslationApiConfig("http://example.com/v1/chat/completions", "")
+            assertNotNull(cleartextUrl.endpointError())
+            assertFalse(cleartextUrl.isValid)
+            val badUrl = TranslationApiConfig("ftp://example.com/v1", "")
+            assertNotNull(badUrl.endpointError())
+            assertFalse(badUrl.isValid)
+            val badKey = TranslationApiConfig("https://example.com/v1", "bad\nkey")
+            assertNotNull(badKey.apiKeyError())
+            assertFalse(badKey.isValid)
+
+            val repository = TranslationRepository(cache, initialApiConfig = cleartextUrl)
+            val urlError = runCatching { repository.translate("テスト") }.exceptionOrNull()
+            assertTrue(urlError is TranslationException)
+            assertTrue(urlError?.message.orEmpty().contains("请求地址"))
+
+            repository.updateApiConfig(badKey)
+            val keyError = runCatching { repository.translate("テスト") }.exceptionOrNull()
+            assertTrue(keyError is TranslationException)
+            assertTrue(keyError?.message.orEmpty().contains("API Key"))
+        } finally { cache.deleteRecursively() }
     }
 }

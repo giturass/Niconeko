@@ -36,7 +36,7 @@ data class TranslationState(
 
 class TranslationException(message: String) : IOException(message)
 
-/** Public Index-Translate endpoint; no user session or API secret is sent. */
+/** Public Index-Translate endpoint by default; supports custom endpoint and optional API Key. */
 class TranslationRepository(
     cacheDirectory: File,
     private val client: OkHttpClient = NetworkClient.newBuilder(
@@ -46,10 +46,22 @@ class TranslationRepository(
     ).build(),
     private val endpoint: HttpUrl = ENDPOINT.toHttpUrl(),
     private val now: () -> Long = System::currentTimeMillis,
+    initialApiConfig: TranslationApiConfig = TranslationApiConfig(),
 ) {
     private val cache = TranslationCache(cacheDirectory)
     private val requests = Mutex()
     @Volatile private var retryAt = 0L
+    @Volatile private var apiConfig: TranslationApiConfig = initialApiConfig
+
+    fun isCustomEndpoint(): Boolean = apiConfig.isCustomEndpoint
+
+    fun updateApiConfig(config: TranslationApiConfig): Boolean {
+        val normalized = TranslationApiConfig(config.normalizedEndpoint, config.normalizedApiKey)
+        if (apiConfig == normalized) return false
+        apiConfig = normalized
+        retryAt = 0L
+        return true
+    }
 
     /** Non-blocking memory cache lookup so UI can show cached translations without queueing work. */
     fun peekCached(text: String): String? = cache.peekMemory(text)
@@ -61,7 +73,12 @@ class TranslationRepository(
         // Recheck after obtaining the permit: repeated concurrent requests share the cached result.
         requests.withLock {
             cache.get(text)?.let { return@withLock it }
-            if (now() < retryAt) throw TranslationException("Bilibili 翻译服务繁忙，请稍后再试。")
+            if (now() < retryAt) {
+                throw TranslationException(
+                    if (apiConfig.isCustomEndpoint) "自定义翻译服务繁忙，请稍后再试。"
+                    else "Bilibili 翻译服务繁忙，请稍后再试。",
+                )
+            }
             val translated = buildString {
                 for (part in splitTranslationText(text)) {
                     append(if (part.literal) part.text else translatePart(part.text))
@@ -95,19 +112,29 @@ class TranslationRepository(
             put("stream", false)
             put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
         }
-        val request = Request.Builder().url(endpoint)
+        val config = apiConfig
+        val targetEndpoint = config.resolvedEndpointOrNull(endpoint)
+            ?: throw TranslationException("自定义翻译请求地址无效，请在设置中检查。")
+        if (config.apiKeyError() != null) {
+            throw TranslationException("自定义翻译 API Key 格式无效，请在设置中检查。")
+        }
+        val requestBuilder = Request.Builder().url(targetEndpoint)
             .header("User-Agent", ClientIdentity.USER_AGENT)
             .header("Accept", "application/json")
+        if (config.hasApiKey) {
+            requestBuilder.header("Authorization", "Bearer ${config.normalizedApiKey}")
+        }
+        val request = requestBuilder
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
-        val result = parseTranslation(client.newCall(request).awaitBody())
+        val result = parseTranslation(client.newCall(request).awaitBody(config))
         if (originalUrls.any { !result.contains(it) }) {
             throw TranslationException("译文未能保留原文链接，请重试或查看原文。")
         }
         return result
     }
 
-    private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
+    private suspend fun Call.awaitBody(config: TranslationApiConfig): String = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -118,13 +145,13 @@ class TranslationRepository(
                 response.use {
                     try {
                         if (!it.isSuccessful) {
-                            if (it.code == 429 || it.code == 503) {
+                            if ((it.code == 429 || it.code == 503) && apiConfig == config) {
                                 retryAt = now() + retryDelayMillis(it.header("Retry-After"), now())
                             }
                             throw TranslationException(when (it.code) {
-                                429, 503 -> "Bilibili 翻译服务繁忙，请稍后再试。"
-                                401, 403 -> "Bilibili 翻译服务拒绝了请求，暂时显示原文。"
-                                else -> "Bilibili 翻译暂不可用（HTTP ${it.code}），请稍后重试。"
+                                429, 503 -> if (config.isCustomEndpoint) "自定义翻译服务繁忙，请稍后再试。" else "Bilibili 翻译服务繁忙，请稍后再试。"
+                                401, 403 -> if (config.isCustomEndpoint) "自定义翻译服务拒绝了请求，请检查 API Key。" else "Bilibili 翻译服务拒绝了请求，暂时显示原文。"
+                                else -> if (config.isCustomEndpoint) "自定义翻译服务暂不可用（HTTP ${it.code}），请稍后重试。" else "Bilibili 翻译暂不可用（HTTP ${it.code}），请稍后重试。"
                             })
                         }
                         val body = it.body?.string() ?: throw TranslationException("翻译服务返回了空响应。")

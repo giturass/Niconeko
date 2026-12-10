@@ -3,6 +3,7 @@ package io.ericlee.niconeko.data.preferences
 import android.content.SharedPreferences
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.ThemeMode
+import io.ericlee.niconeko.data.translation.TranslationApiConfig
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -52,6 +53,24 @@ class AppPreferencesTest {
         assertEquals(ThemeMode.System, preferences.settings.value.themeMode)
         preferences.recordSearch("猫")
         assertEquals(listOf("猫"), AppPreferences(storage).searchHistory.value)
+    }
+
+    @Test fun `custom translation api config is trimmed persisted and resettable`() {
+        val storage = MemoryPreferences()
+        val preferences = AppPreferences(storage)
+        preferences.setTranslationApi("  https://translate.example.com/v1/chat/completions  ", "  sk-secret-123  ")
+        val restored = AppPreferences(storage).settings.value.translationApi
+        assertEquals(
+            TranslationApiConfig("https://translate.example.com/v1/chat/completions", "sk-secret-123"),
+            restored,
+        )
+        assertFalse(restored.toString().contains("sk-secret-123"))
+        assertFalse(restored.toString().contains("translate.example.com"))
+
+        preferences.setTranslationApi("   ", "")
+        assertEquals(TranslationApiConfig(), AppPreferences(storage).settings.value.translationApi)
+        assertFalse(storage.contains("translation_api_url"))
+        assertFalse(storage.contains("translation_api_key"))
     }
 }
 

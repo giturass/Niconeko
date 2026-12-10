@@ -2,6 +2,7 @@ package io.ericlee.niconeko.data.preferences
 
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.ThemeMode
+import io.ericlee.niconeko.data.translation.TranslationApiConfig
 
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ class AppPreferences(private val preferences: SharedPreferences) {
             dynamicColor = preferences.getBoolean("dynamic_color", true),
             autoTranslate = preferences.getBoolean("auto_translate", true),
             compactCards = preferences.getBoolean("compact_cards", true),
+            translationApi = readTranslationApiConfig(preferences),
         ),
     )
 
@@ -70,4 +72,24 @@ class AppPreferences(private val preferences: SharedPreferences) {
         mutableSettings.value = mutableSettings.value.copy(dynamicColor = enabled)
     }
 
+    fun setTranslationApi(endpoint: String, apiKey: String) {
+        val config = TranslationApiConfig(endpoint = endpoint.trim(), apiKey = apiKey.trim())
+        val editor = preferences.edit()
+        if (config.isCustomEndpoint) editor.putString(KEY_TRANSLATION_API_URL, config.normalizedEndpoint)
+        else editor.remove(KEY_TRANSLATION_API_URL)
+        if (config.hasApiKey) editor.putString(KEY_TRANSLATION_API_KEY, config.normalizedApiKey)
+        else editor.remove(KEY_TRANSLATION_API_KEY)
+        editor.apply()
+        mutableSettings.value = mutableSettings.value.copy(translationApi = config)
+    }
+
+    companion object {
+        private const val KEY_TRANSLATION_API_URL = "translation_api_url"
+        private const val KEY_TRANSLATION_API_KEY = "translation_api_key"
+
+        fun readTranslationApiConfig(preferences: SharedPreferences): TranslationApiConfig = TranslationApiConfig(
+            endpoint = preferences.getString(KEY_TRANSLATION_API_URL, null).orEmpty().trim(),
+            apiKey = preferences.getString(KEY_TRANSLATION_API_KEY, null).orEmpty().trim(),
+        )
+    }
 }

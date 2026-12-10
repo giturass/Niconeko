@@ -21,6 +21,7 @@ class TranslationCoordinator(
     private val translateText: suspend (String) -> String,
     private val peekMemory: (String) -> String? = { null },
     private val clearBackingCache: suspend () -> Unit = {},
+    private val isCustomEndpoint: () -> Boolean = { false },
     private val maxEntries: Int = 256,
     private val maxPending: Int = 128,
 ) {
@@ -95,6 +96,20 @@ class TranslationCoordinator(
         pruneUnsubscribedFlows()
     }
 
+    /** Cancel in-flight work and clear previous error states when API settings change. */
+    fun onConfigChanged() {
+        cancelPending()
+        val iterator = states.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.value.error != null) {
+                iterator.remove()
+                flows[entry.key]?.value = null
+            }
+        }
+        pruneUnsubscribedFlows()
+    }
+
     fun clearCache() {
         if (cacheClearJob?.isActive == true) return
         cancelPending()
@@ -150,7 +165,7 @@ class TranslationCoordinator(
                         if (generation == startedGeneration) update(text, TranslationState(error = when (error) {
                             is TranslationException -> error.message
                             is SocketTimeoutException -> "翻译请求超时，请重试。"
-                            else -> "无法连接 Bilibili 翻译服务，暂时显示原文。"
+                            else -> if (isCustomEndpoint()) "无法连接自定义翻译服务，暂时显示原文。" else "无法连接 Bilibili 翻译服务，暂时显示原文。"
                         }))
                     }
                     activeText = null

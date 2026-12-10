@@ -21,11 +21,14 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import io.ericlee.niconeko.data.translation.TranslationApiConfig
+import io.ericlee.niconeko.data.translation.TranslationRepository
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -46,6 +49,9 @@ import androidx.compose.ui.semantics.Role
 import io.ericlee.niconeko.BuildConfig
 import io.ericlee.niconeko.R
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.content.ContextCompat
@@ -350,6 +356,9 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     LaunchedEffect(settings.autoTranslate) {
         if (!settings.autoTranslate) translationModel.cancelPending()
     }
+    LaunchedEffect(settings.translationApi) {
+        translationModel.updateApiConfig(settings.translationApi)
+    }
     BackHandler((video == null || minimized) && (profile != null || searching || destination != Destination.Home)) {
         when {
             profile != null -> closeCreator()
@@ -456,7 +465,8 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                                         }
                                         destination == Destination.My && myPage == MyPage.Settings -> SettingsScreen(settings,
                                             model::setThemeMode, model::setDynamicColor, model::setAutoTranslate,
-                                            model::setCompactCards, translationModel::clearCache, clearingTranslations,
+                                            model::setCompactCards, model::setTranslationApi,
+                                            translationModel::clearCache, clearingTranslations,
                                             onBack = { myPage = MyPage.Account })
                                         destination == Destination.My && myPage == MyPage.History -> WatchHistoryScreen(
                                             state = watchHistory, account = account, settings = settings,
@@ -749,9 +759,10 @@ private fun FeedScreen(
 
 @Composable
 private fun SettingsScreen(settings: AppSettings, onTheme: (ThemeMode) -> Unit, onDynamic: (Boolean) -> Unit,
-    onTranslate: (Boolean) -> Unit, onCompact: (Boolean) -> Unit, onClearTranslations: () -> Unit,
-    clearingTranslations: Boolean, onBack: () -> Unit) {
+    onTranslate: (Boolean) -> Unit, onCompact: (Boolean) -> Unit, onTranslationApi: (String, String) -> Unit,
+    onClearTranslations: () -> Unit, clearingTranslations: Boolean, onBack: () -> Unit) {
     var showThemePicker by rememberSaveable { mutableStateOf(false) }
+    var showTranslationApiDialog by rememberSaveable { mutableStateOf(false) }
     val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
@@ -792,6 +803,11 @@ private fun SettingsScreen(settings: AppSettings, onTheme: (ThemeMode) -> Unit, 
                     Switch(checked = settings.autoTranslate, onCheckedChange = null)
                 }
                 HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(NicoSymbol.Link, "自定义翻译 API", settings.translationApi.summaryText(),
+                    Modifier.clickable { showTranslationApiDialog = true }) {
+                    NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(18.dp))
+                }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(NicoSymbol.Refresh, if (clearingTranslations) "正在清除缓存…" else "清除翻译缓存",
                     if (clearingTranslations) "请稍候" else "删除本机保存的译文",
                     Modifier.clickable(enabled = !clearingTranslations, onClick = onClearTranslations)) {
@@ -826,6 +842,91 @@ private fun SettingsScreen(settings: AppSettings, onTheme: (ThemeMode) -> Unit, 
             }
         },
         confirmButton = { TextButton(onClick = { showThemePicker = false }) { Text("取消") } })
+    if (showTranslationApiDialog) TranslationApiDialog(
+        current = settings.translationApi,
+        onDismiss = { showTranslationApiDialog = false },
+        onSave = { endpoint, apiKey ->
+            onTranslationApi(endpoint, apiKey)
+            showTranslationApiDialog = false
+        },
+    )
+}
+
+@Composable
+private fun TranslationApiDialog(
+    current: TranslationApiConfig,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+) {
+    var endpoint by rememberSaveable(current.endpoint) { mutableStateOf(current.endpoint) }
+    var apiKey by remember(current.apiKey) { mutableStateOf(current.apiKey) }
+    var showApiKey by remember { mutableStateOf(false) }
+    val draft = TranslationApiConfig(endpoint = endpoint, apiKey = apiKey)
+    val endpointError = draft.endpointError()
+    val apiKeyError = draft.apiKeyError()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("自定义翻译 API") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "留空请求地址将使用默认的 Bilibili Index-Translate 服务。支持 OpenAI Chat Completions 兼容接口。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    label = { Text("请求地址") },
+                    placeholder = { Text(TranslationRepository.ENDPOINT, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true,
+                    isError = endpointError != null,
+                    supportingText = if (endpointError != null) { { Text(endpointError) } } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("API Key") },
+                    placeholder = { Text("可选，留空则不发送") },
+                    singleLine = true,
+                    isError = apiKeyError != null,
+                    supportingText = if (apiKeyError != null) { { Text(apiKeyError) } } else null,
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        TextButton(onClick = { showApiKey = !showApiKey }) {
+                            Text(if (showApiKey) "隐藏" else "显示")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (draft.isCustomEndpoint || draft.hasApiKey) {
+                    TextButton(
+                        onClick = { endpoint = ""; apiKey = "" },
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text("恢复默认")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(draft.normalizedEndpoint, draft.normalizedApiKey) },
+                enabled = draft.isValid,
+            ) {
+                Text("保存")
+            }
+        },
+    )
 }
 
 @Composable
