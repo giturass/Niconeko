@@ -55,6 +55,8 @@ data class AppSettings(
     val autoTranslate: Boolean = true,
     val compactCards: Boolean = true,
     val translationApi: TranslationApiConfig = TranslationApiConfig(),
+    val translateComments: Boolean = false,
+    val translateOutgoingToJapanese: Boolean = false,
 )
 
 data class FeedState(

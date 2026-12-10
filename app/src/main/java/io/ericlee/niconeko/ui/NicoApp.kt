@@ -358,8 +358,8 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
         destination = target
         myPage = MyPage.Account
     }
-    LaunchedEffect(settings.autoTranslate) {
-        if (!settings.autoTranslate) translationModel.cancelPending()
+    LaunchedEffect(settings.autoTranslate, settings.translateComments) {
+        if (!settings.autoTranslate && !settings.translateComments) translationModel.cancelPending()
     }
     LaunchedEffect(settings.translationApi) {
         translationModel.updateApiConfig(settings.translationApi)
@@ -470,6 +470,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                                         }
                                         destination == Destination.My && myPage == MyPage.Settings -> SettingsScreen(settings,
                                             model::setThemeMode, model::setDynamicColor, model::setAutoTranslate,
+                                            model::setTranslateComments, model::setTranslateOutgoingToJapanese,
                                             model::setCompactCards, model::setTranslationApi,
                                             translationModel::clearCache, clearingTranslations,
                                             onBack = { myPage = MyPage.Account })
@@ -531,6 +532,8 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                         onToggleLike = { model.toggleLike(video) },
                         onRefreshActions = { model.refreshVideoActions(video) },
                         translationModel = translationModel, autoTranslate = settings.autoTranslate,
+                        translateComments = settings.translateComments,
+                        translateOutgoingToJapanese = settings.translateOutgoingToJapanese,
                         isWatchLater = video.id in watchLaterIds,
                         onToggleWatchLater = { model.toggleWatchLater(video) },
                         sessionCookie = model.sessionCookie(),
@@ -764,7 +767,9 @@ private fun FeedScreen(
 
 @Composable
 private fun SettingsScreen(settings: AppSettings, onTheme: (ThemeMode) -> Unit, onDynamic: (Boolean) -> Unit,
-    onTranslate: (Boolean) -> Unit, onCompact: (Boolean) -> Unit, onTranslationApi: (String, String) -> Unit,
+    onTranslate: (Boolean) -> Unit, onTranslateComments: (Boolean) -> Unit,
+    onTranslateOutgoingToJapanese: (Boolean) -> Unit, onCompact: (Boolean) -> Unit,
+    onTranslationApi: (String, String) -> Unit,
     onClearTranslations: () -> Unit, clearingTranslations: Boolean, onBack: () -> Unit) {
     var showThemePicker by rememberSaveable { mutableStateOf(false) }
     var showTranslationApiDialog by rememberSaveable { mutableStateOf(false) }
@@ -806,6 +811,16 @@ private fun SettingsScreen(settings: AppSettings, onTheme: (ThemeMode) -> Unit, 
                 SettingsRow(NicoSymbol.Comment, "自动翻译为中文", "翻译标题、简介与标签",
                     Modifier.toggleable(value = settings.autoTranslate, role = Role.Switch, onValueChange = onTranslate)) {
                     Switch(checked = settings.autoTranslate, onCheckedChange = null)
+                }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(NicoSymbol.Comment, "弹幕评论翻译", "自动将日文弹幕与评论翻译为中文",
+                    Modifier.toggleable(value = settings.translateComments, role = Role.Switch, onValueChange = onTranslateComments)) {
+                    Switch(checked = settings.translateComments, onCheckedChange = null)
+                }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(NicoSymbol.Comment, "发送评论转日语", "发送弹幕或评论前自动翻译为日语",
+                    Modifier.toggleable(value = settings.translateOutgoingToJapanese, role = Role.Switch, onValueChange = onTranslateOutgoingToJapanese)) {
+                    Switch(checked = settings.translateOutgoingToJapanese, onCheckedChange = null)
                 }
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(NicoSymbol.Link, "自定义翻译 API", settings.translationApi.summaryText(),

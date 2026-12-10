@@ -374,6 +374,8 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemeMode(mode: ThemeMode) = preferences.setThemeMode(mode)
     fun setDynamicColor(enabled: Boolean) = preferences.setDynamicColor(enabled)
     fun setAutoTranslate(enabled: Boolean) = preferences.setAutoTranslate(enabled)
+    fun setTranslateComments(enabled: Boolean) = preferences.setTranslateComments(enabled)
+    fun setTranslateOutgoingToJapanese(enabled: Boolean) = preferences.setTranslateOutgoingToJapanese(enabled)
     fun setCompactCards(enabled: Boolean) = preferences.setCompactCards(enabled)
     fun setTranslationApi(endpoint: String, apiKey: String) = preferences.setTranslationApi(endpoint, apiKey)
 }

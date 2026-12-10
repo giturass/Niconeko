@@ -15,8 +15,8 @@ android {
         applicationId = "io.ericlee.niconeko"
         minSdk = 26
         targetSdk = 37
-        versionCode = 14
-        versionName = "0.3.10"
+        versionCode = 15
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -222,4 +222,62 @@ class TranslationCoordinatorTest {
         advanceUntilIdle()
         assertEquals(initial + 2, coordinator.revision.value)
     }
+
+    @Test fun `updateDanmakuBatch replaces stale batch and runs behind priority items`() = runTest {
+        val firstGate = CompletableDeferred<Unit>()
+        val batches = mutableListOf<List<String>>()
+        val coordinator = TranslationCoordinator(
+            scope = this,
+            translateText = { text ->
+                if (text == "title") firstGate.await()
+                "single:$text"
+            },
+            translateBatch = { items ->
+                batches.add(items)
+                items.associateWith { "batch:$it" }
+            },
+        )
+        coordinator.translate("title", priority = true)
+        testScheduler.runCurrent()
+
+        // Queue stale danmaku window, then replace it before the title request finishes.
+        coordinator.updateDanmakuBatch(listOf("old1", "old2"))
+        coordinator.updateDanmakuBatch(listOf("fresh1", "fresh2"))
+        firstGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(listOf("fresh1", "fresh2")), batches)
+        assertNull(coordinator.stateFor("old1").value)
+        assertEquals("batch:fresh1", coordinator.stateFor("fresh1").value?.translated)
+        assertEquals("batch:fresh2", coordinator.stateFor("fresh2").value?.translated)
+    }
+
+    @Test fun `translateComment batches visible comment items into one request`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val batches = mutableListOf<List<String>>()
+        val coordinator = TranslationCoordinator(
+            scope = this,
+            translateText = { text ->
+                if (text == "lead") gate.await()
+                "single:$text"
+            },
+            translateBatch = { items ->
+                batches.add(items)
+                items.associateWith { "zh:$it" }
+            },
+        )
+        coordinator.translate("lead", priority = true)
+        testScheduler.runCurrent()
+
+        coordinator.translateComment("c1")
+        coordinator.translateComment("c2")
+        coordinator.translateComment("c3")
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(listOf("c1", "c2", "c3")), batches)
+        assertEquals("zh:c1", coordinator.stateFor("c1").value?.translated)
+        assertEquals("zh:c2", coordinator.stateFor("c2").value?.translated)
+        assertEquals("zh:c3", coordinator.stateFor("c3").value?.translated)
+    }
 }

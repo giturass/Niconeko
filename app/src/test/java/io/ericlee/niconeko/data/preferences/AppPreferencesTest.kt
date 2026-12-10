@@ -72,6 +72,25 @@ class AppPreferencesTest {
         assertFalse(storage.contains("translation_api_url"))
         assertFalse(storage.contains("translation_api_key"))
     }
+
+    @Test fun `comment translation preferences default to false and survive recreation`() {
+        val storage = MemoryPreferences()
+        val preferences = AppPreferences(storage)
+        assertFalse(preferences.settings.value.translateComments)
+        assertFalse(preferences.settings.value.translateOutgoingToJapanese)
+
+        preferences.setTranslateComments(true)
+        preferences.setTranslateOutgoingToJapanese(true)
+        val restored = AppPreferences(storage).settings.value
+        assertTrue(restored.translateComments)
+        assertTrue(restored.translateOutgoingToJapanese)
+
+        preferences.setTranslateComments(false)
+        preferences.setTranslateOutgoingToJapanese(false)
+        val reset = AppPreferences(storage).settings.value
+        assertFalse(reset.translateComments)
+        assertFalse(reset.translateOutgoingToJapanese)
+    }
 }
 
 private class MemoryPreferences : SharedPreferences {

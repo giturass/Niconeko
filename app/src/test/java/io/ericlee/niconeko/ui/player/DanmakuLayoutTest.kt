@@ -173,4 +173,24 @@ class DanmakuLayoutTest {
         )
         assertEquals(listOf("一番目", "二番目", "三番目", "四番目", "後"), selected)
     }
+
+    @Test fun `dense window prioritizes repeated comments before unique later comments`() {
+        val layout = listOf(
+            LaidOutComment(10_000L, "単発A", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(11_000L, "頻出B", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(12_000L, "単発C", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(13_000L, "頻出B", 0xFFFFFF, 1, 50f, 0),
+            LaidOutComment(14_000L, "頻出D", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(15_000L, "頻出D", 0xFFFFFF, 1, 50f, 0),
+            LaidOutComment(16_000L, "頻出B", 0xFFFFFF, 2, 50f, 0),
+        )
+        val selected = selectUpcomingCommentsForTranslation(
+            layout = layout,
+            positionMs = 10_000L,
+            windowBehindMs = 0L,
+            windowAheadMs = 10_000L,
+            maxCount = 2,
+        )
+        assertEquals(listOf("頻出B", "頻出D"), selected)
+    }
 }

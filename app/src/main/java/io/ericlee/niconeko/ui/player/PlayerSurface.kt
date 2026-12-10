@@ -81,6 +81,7 @@ internal fun PlayerSurface(
     onRetry: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDanmakuSettings: () -> Unit,
     onToggleDanmaku: () -> Unit,
     onBack: () -> Unit,
     onPictureInPicture: (() -> Unit)?,
@@ -100,8 +101,7 @@ internal fun PlayerSurface(
     commentPositionProvider: (() -> Long)? = null,
     translateCommentText: ((String) -> String?)? = null,
     translationRevisionProvider: () -> Long = { 0L },
-    onRequestCommentTranslation: ((String) -> Unit)? = null,
-    onToggleTranslateOutgoingToJapanese: (() -> Unit)? = null,
+    onRequestCommentTranslationBatch: ((List<String>) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
@@ -207,7 +207,7 @@ internal fun PlayerSurface(
             pausedPositionProvider = { progress.position },
             translateText = translateCommentText,
             translationRevisionProvider = translationRevisionProvider,
-            onRequestTranslation = onRequestCommentTranslation,
+            onRequestTranslationBatch = onRequestCommentTranslationBatch,
         )
         if (!inPictureInPicture && !minimized) Box(Modifier.fillMaxSize()
             .semantics {
@@ -347,10 +347,6 @@ internal fun PlayerSurface(
                 if (fullscreen) Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
                 else Spacer(Modifier.weight(1f))
-                if (fullscreen) {
-                    PlayerAction(if (danmaku.enabled) PlayerGlyph.Comment else PlayerGlyph.CommentOff,
-                        if (danmaku.enabled) "关闭弹幕" else "开启弹幕", onToggleDanmaku, enabled = barsVisible)
-                }
                 onPictureInPicture?.let { PlayerAction(PlayerGlyph.PictureInPicture, "画中画", it, enabled = barsVisible) }
                 if (!isLive) TextButton(onClick = onOpenSpeed, enabled = barsVisible, contentPadding = PaddingValues(horizontal = 4.dp),
                     modifier = Modifier.widthIn(min = 48.dp)) {
@@ -380,16 +376,33 @@ internal fun PlayerSurface(
                 if (fullscreen && !isLive) PlayerTimeLabel(progress, interactionState.scrubPosition)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     PlayerAction(if (playRequested) PlayerGlyph.Pause else PlayerGlyph.Play, if (playRequested) "暂停" else "播放", ::togglePlayback, enabled = barsVisible)
-                    if (fullscreen) Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                        FullscreenCommentInput(
-                            body = commentState.body, sending = commentState.sending,
-                            translating = commentState.translating,
-                            onBodyChange = onCommentBodyChange, onSend = onSendComment,
-                            onOpenCommands = onOpenCommentCommands, onFocusChanged = onCommentFocusChanged,
-                            enabled = barsVisible, modifier = Modifier.fillMaxWidth(0.75f),
-                            translateToJapanese = danmaku.translateOutgoingToJapanese,
-                            onToggleTranslateToJapanese = onToggleTranslateOutgoingToJapanese,
-                        )
+                    if (fullscreen) BoxWithConstraints(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                        val inputWidth = (maxWidth * 0.375f).coerceAtLeast(minOf(156.dp, (maxWidth - 96.dp).coerceAtLeast(0.dp)))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FullscreenCommentInput(
+                                body = commentState.body, sending = commentState.sending,
+                                translating = commentState.translating,
+                                onBodyChange = onCommentBodyChange, onSend = onSendComment,
+                                onOpenCommands = onOpenCommentCommands, onFocusChanged = onCommentFocusChanged,
+                                enabled = barsVisible, modifier = Modifier.width(inputWidth),
+                                translateToJapanese = danmaku.translateOutgoingToJapanese,
+                            )
+                            PlayerAction(
+                                if (danmaku.enabled) PlayerGlyph.Comment else PlayerGlyph.CommentOff,
+                                if (danmaku.enabled) "关闭弹幕" else "开启弹幕",
+                                onToggleDanmaku,
+                                enabled = barsVisible,
+                            )
+                            PlayerAction(
+                                PlayerGlyph.Settings,
+                                "弹幕设置",
+                                onOpenDanmakuSettings,
+                                enabled = barsVisible,
+                            )
+                        }
                     } else {
                         if (isLive) Text("直播", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         else PlayerTimeLabel(progress, interactionState.scrubPosition)

@@ -24,6 +24,8 @@ class AppPreferences(private val preferences: SharedPreferences) {
             autoTranslate = preferences.getBoolean("auto_translate", true),
             compactCards = preferences.getBoolean("compact_cards", true),
             translationApi = readTranslationApiConfig(preferences),
+            translateComments = preferences.getBoolean(KEY_TRANSLATE_COMMENTS, false),
+            translateOutgoingToJapanese = preferences.getBoolean(KEY_TRANSLATE_OUTGOING_TO_JAPANESE, false),
         ),
     )
 
@@ -58,6 +60,16 @@ class AppPreferences(private val preferences: SharedPreferences) {
         mutableSettings.value = mutableSettings.value.copy(autoTranslate = enabled)
     }
 
+    fun setTranslateComments(enabled: Boolean) {
+        preferences.edit { putBoolean(KEY_TRANSLATE_COMMENTS, enabled) }
+        mutableSettings.value = mutableSettings.value.copy(translateComments = enabled)
+    }
+
+    fun setTranslateOutgoingToJapanese(enabled: Boolean) {
+        preferences.edit { putBoolean(KEY_TRANSLATE_OUTGOING_TO_JAPANESE, enabled) }
+        mutableSettings.value = mutableSettings.value.copy(translateOutgoingToJapanese = enabled)
+    }
+
     fun setCompactCards(enabled: Boolean) {
         preferences.edit { putBoolean("compact_cards", enabled) }
         mutableSettings.value = mutableSettings.value.copy(compactCards = enabled)
@@ -87,6 +99,8 @@ class AppPreferences(private val preferences: SharedPreferences) {
     companion object {
         private const val KEY_TRANSLATION_API_URL = "translation_api_url"
         private const val KEY_TRANSLATION_API_KEY = "translation_api_key"
+        private const val KEY_TRANSLATE_COMMENTS = "translate_comments"
+        private const val KEY_TRANSLATE_OUTGOING_TO_JAPANESE = "translate_outgoing_to_japanese"
 
         fun readTranslationApiConfig(preferences: SharedPreferences): TranslationApiConfig = TranslationApiConfig(
             endpoint = preferences.getString(KEY_TRANSLATION_API_URL, null).orEmpty().trim(),

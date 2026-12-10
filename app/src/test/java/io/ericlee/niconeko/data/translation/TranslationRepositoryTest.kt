@@ -322,4 +322,41 @@ class TranslationRepositoryTest {
         assertFalse(isNonTranslatableComment("wow"))
         assertFalse(isNonTranslatableComment("うぽつ 8888"))
     }
+
+    @Test fun translateBatchTranslatesMultipleCommentsInOneRequestAndCachesPerItem() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("[1] 辛苦了\n[2] 好可爱\n[3] 太强了")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/v1/chat/completions"))
+                val batch = listOf("うぽつ", "かわいい", "すごい", "うぽつ")
+                val result = repository.translateBatch(batch)
+                assertEquals(mapOf("うぽつ" to "辛苦了", "かわいい" to "好可爱", "すごい" to "太强了"), result)
+                assertEquals(1, server.requestCount)
+                assertEquals("辛苦了", repository.peekCached("うぽつ"))
+                assertEquals("好可爱", repository.peekCached("かわいい"))
+                assertEquals("太强了", repository.peekCached("すごい"))
+
+                // Subsequent batch call hits cache with zero extra network calls.
+                val second = repository.translateBatch(listOf("うぽつ", "すごい"))
+                assertEquals(mapOf("うぽつ" to "辛苦了", "すごい" to "太强了"), second)
+                assertEquals(1, server.requestCount)
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun batchParsingAndPartitioningHandleMalformedLinesAndLimits() {
+        val parsed = TranslationRepository.parseBatchTranslation(
+            content = "\nignored header\n[1] 第一条\n[1] 重复忽略\n[99] 越界忽略\n[2] 第二条\n",
+            expectedSize = 3,
+        )
+        assertEquals(mapOf(0 to "第一条", 1 to "第二条"), parsed)
+
+        val chunks = TranslationRepository.partitionTranslationBatch(
+            items = listOf("aaa", "bbb", "ccc", "ddd", "eee"),
+            maxItems = 2,
+            maxChars = 100,
+        )
+        assertEquals(listOf(listOf("aaa", "bbb"), listOf("ccc", "ddd"), listOf("eee")), chunks)
+    }
 }

@@ -57,6 +57,8 @@ fun VideoDetailScreen(
     modifier: Modifier = Modifier,
     translationModel: TranslationViewModel,
     autoTranslate: Boolean,
+    translateComments: Boolean = false,
+    translateOutgoingToJapanese: Boolean = false,
     onTagClick: (String) -> Unit = {},
     isWatchLater: Boolean = false,
     onToggleWatchLater: () -> Unit = {},
@@ -102,6 +104,12 @@ fun VideoDetailScreen(
     val commentBridge = remember(video.id, reload, sessionCookie) { PlayerCommentBridge() }
     var showingComments by rememberSaveable(video.id) { mutableStateOf(false) }
     var danmaku by rememberDanmakuSettings()
+    val effectiveDanmaku = remember(danmaku, translateComments, translateOutgoingToJapanese) {
+        danmaku.copy(
+            translateComments = translateComments,
+            translateOutgoingToJapanese = translateOutgoingToJapanese,
+        )
+    }
     val introductionScroll = rememberSaveable(video.id, saver = LazyListState.Saver) { LazyListState() }
     val titleState by remember(displayVideo.title, translationModel) {
         translationModel.stateFor(displayVideo.title)
@@ -155,7 +163,7 @@ fun VideoDetailScreen(
                         },
                         retainExistingSession = retainExistingSession,
                         videoTitle = displayedTitle,
-                        danmaku = danmaku,
+                        danmaku = effectiveDanmaku,
                         onDanmakuChange = { danmaku = it },
                         commentBridge = commentBridge,
                         translationModel = translationModel,
@@ -194,8 +202,7 @@ fun VideoDetailScreen(
                         onRefresh = { commentBridge.actions?.refresh?.invoke() }, isLive = video.isLive,
                         onSeek = commentBridge.actions?.seek,
                         translationModel = translationModel,
-                        translateComments = danmaku.translateComments,
-                        onToggleTranslateComments = { enabled -> danmaku = danmaku.copy(translateComments = enabled) },
+                        translateComments = translateComments,
                         nicoruBusyIds = commentBridge.state.nicoruBusyIds,
                         onNicoru = commentBridge.actions?.nicoru,
                         modifier = Modifier.fillMaxWidth().weight(1f),
@@ -228,6 +235,9 @@ fun VideoDetailScreen(
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (video.countsKnown && !video.isLive) {
                                         MetadataCount(NicoSymbol.Play, video.viewCount, "播放")
+                                        MetadataCount(video.likeCount, "点赞") {
+                                            Icon(Icons.Default.Favorite, null, modifier = Modifier.size(14.dp))
+                                        }
                                         MetadataCount(NicoSymbol.Comment, video.commentCount, "弹幕")
                                     }
                                     video.publishedAt.take(10).takeIf(String::isNotBlank)?.let {
@@ -245,7 +255,6 @@ fun VideoDetailScreen(
                                 description = description,
                                 showChinese = showChinese,
                                 translationModel = translationModel,
-                                onCopy = { text -> copyVideoText(context, "视频简介", text) },
                             )
                         }
                         if (!video.isLive) item(key = "actions") {
@@ -301,20 +310,12 @@ private fun TranslatedDescriptionSection(
     description: String,
     showChinese: Boolean,
     translationModel: TranslationViewModel,
-    onCopy: (String) -> Unit,
 ) {
     val descriptionState by remember(description, translationModel) {
         translationModel.stateFor(description)
     }.collectAsStateWithLifecycle()
     val displayedDescription = if (showChinese) descriptionState?.translated ?: description else description
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(video.id, style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            if (description.isNotBlank()) TextButton(onClick = {
-                onCopy(displayedDescription)
-            }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("复制简介", style = MaterialTheme.typography.labelSmall) }
-        }
         if (showChinese && description.isNotBlank()) TranslationFeedback(
             state = descriptionState, label = "简介", onRetry = { translationModel.retry(description) },
         )
@@ -322,8 +323,6 @@ private fun TranslatedDescriptionSection(
             Text(displayedDescription.ifBlank { if (video.isLive) "暂未获取到直播简介" else "暂未获取到视频简介" },
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (video.countsKnown && !video.isLive) Text("${compactCount(video.likeCount)} 点赞", style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -403,8 +402,15 @@ private fun TranslationFeedback(state: TranslationState?, label: String, onRetry
 
 @Composable
 private fun MetadataCount(symbol: NicoSymbol, count: Long, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    MetadataCount(count = count, label = label) {
         NicoIcon(symbol, modifier = Modifier.size(14.dp))
+    }
+}
+
+@Composable
+private fun MetadataCount(count: Long, label: String, icon: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        icon()
         Text("${compactCount(count)} $label", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

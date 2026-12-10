@@ -634,6 +634,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         title = videoTitle, fit = fit, window = activity?.window, onRetry = onRetry,
         onToggleFullscreen = onToggleFullscreen,
         onOpenSettings = { panel = PlayerPanel.More },
+        onOpenDanmakuSettings = { panel = PlayerPanel.Danmaku },
         onOpenSpeed = { panel = PlayerPanel.Speed },
         onToggleDanmaku = { onDanmakuChange(danmaku.copy(enabled = !danmaku.enabled)) },
         onBack = onBack,
@@ -663,10 +664,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         commentPositionProvider = if (isLive) ({ if (player.isReleased) progress.position else liveMediaPosition() }) else null,
         translateCommentText = translationModel?.let { it::peekCached },
         translationRevisionProvider = { translationRevisionState?.value ?: 0L },
-        onRequestCommentTranslation = translationModel?.let { model -> { text -> model.translate(text) } },
-        onToggleTranslateOutgoingToJapanese = translationModel?.let {
-            { onDanmakuChange(danmaku.copy(translateOutgoingToJapanese = !danmaku.translateOutgoingToJapanese)) }
-        },
+        onRequestCommentTranslationBatch = translationModel?.let { model -> model::updateDanmakuBatch },
     )
     if (showCommentDialog && sendState.open && challengeRequest == null && !minimized && !inPictureInPicture) {
         PlayerCommentDialog(
@@ -686,9 +684,6 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             translateBeforeSend = danmaku.translateOutgoingToJapanese,
             onTranslateToJapanese = translationModel?.let { { sender.translateDraftToJapanese() } },
             onRestoreOriginal = sender::restoreOriginalBody,
-            onToggleTranslateBeforeSend = translationModel?.let {
-                { enabled -> onDanmakuChange(danmaku.copy(translateOutgoingToJapanese = enabled)) }
-            },
         )
     }
     if (!minimized && !inPictureInPicture) CommentChallengeDialog(challengeController)

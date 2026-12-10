@@ -49,8 +49,6 @@ fun rememberDanmakuSettings(): MutableState<DanmakuSettings> {
             areaFraction = preferences.getFloat("areaFraction", 0.5f).coerceIn(0.25f, 1f),
             density = preferences.getFloat("density", 0.6f).coerceIn(0.1f, 1f),
             blockedWords = preferences.getStringSet("blockedWords", emptySet()).orEmpty().toSet(),
-            translateComments = preferences.getBoolean("translateComments", false),
-            translateOutgoingToJapanese = preferences.getBoolean("translateOutgoingToJapanese", false),
         ))
     }
     LaunchedEffect(state.value) {
@@ -62,8 +60,6 @@ fun rememberDanmakuSettings(): MutableState<DanmakuSettings> {
             putFloat("areaFraction", settings.areaFraction)
             putFloat("density", settings.density)
             putStringSet("blockedWords", settings.blockedWords.toSet())
-            putBoolean("translateComments", settings.translateComments)
-            putBoolean("translateOutgoingToJapanese", settings.translateOutgoingToJapanese)
         }
     }
     return state
@@ -190,25 +186,30 @@ internal fun selectUpcomingCommentsForTranslation(
     layout: List<LaidOutComment>,
     positionMs: Long,
     windowBehindMs: Long = 2_000L,
-    windowAheadMs: Long = 15_000L,
-    maxCount: Int = 12,
+    windowAheadMs: Long = 35_000L,
+    maxCount: Int = 24,
     isAlreadyTranslated: (String) -> Boolean = { false },
 ): List<String> {
     if (layout.isEmpty() || maxCount <= 0) return emptyList()
     val startMs = positionMs - windowBehindMs
     val endMs = positionMs + windowAheadMs
     val first = lowerBoundByPositionMs(layout, startMs)
-    val selected = LinkedHashSet<String>()
+    val counts = LinkedHashMap<String, Int>()
+    val firstSeen = HashMap<String, Long>()
     for (index in first until layout.size) {
         val item = layout[index]
         if (item.positionMs > endMs) break
         val text = item.text
         if (!isNonTranslatableComment(text) && !isAlreadyTranslated(text)) {
-            selected.add(text)
-            if (selected.size >= maxCount) break
+            counts[text] = (counts[text] ?: 0) + 1
+            if (text !in firstSeen) firstSeen[text] = item.positionMs
         }
     }
-    return selected.toList()
+    if (counts.size <= maxCount) return counts.keys.toList()
+    return counts.entries
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { firstSeen[it.key] ?: Long.MAX_VALUE })
+        .take(maxCount)
+        .map { it.key }
 }
 
 private data class CachedDanmakuTranslation(
@@ -228,7 +229,7 @@ fun DanmakuOverlay(
     pausedPositionProvider: () -> Long = positionProvider,
     translateText: ((String) -> String?)? = null,
     translationRevisionProvider: () -> Long = { 0L },
-    onRequestTranslation: ((String) -> Unit)? = null,
+    onRequestTranslationBatch: ((List<String>) -> Unit)? = null,
 ) {
     if (!settings.enabled) return
     val density = LocalDensity.current
@@ -305,12 +306,18 @@ fun DanmakuOverlay(
             }
         }
         val currentTranslateText by rememberUpdatedState(translateText)
-        val currentRequestTranslation by rememberUpdatedState(onRequestTranslation)
+        val currentRequestTranslationBatch by rememberUpdatedState(onRequestTranslationBatch)
         val currentPositionProvider by rememberUpdatedState(positionProvider)
         val currentPausedPositionProvider by rememberUpdatedState(pausedPositionProvider)
+        DisposableEffect(Unit) {
+            onDispose { currentRequestTranslationBatch?.invoke(emptyList()) }
+        }
         LaunchedEffect(settings.translateComments, layout, isPlaying) {
-            if (!settings.translateComments || layout.isEmpty()) return@LaunchedEffect
-            val request = currentRequestTranslation ?: return@LaunchedEffect
+            val requestBatch = currentRequestTranslationBatch ?: return@LaunchedEffect
+            if (!settings.translateComments || layout.isEmpty()) {
+                requestBatch(emptyList())
+                return@LaunchedEffect
+            }
             while (isActive) {
                 val pos = if (isPlaying) currentPositionProvider() else currentPausedPositionProvider()
                 val upcoming = selectUpcomingCommentsForTranslation(
@@ -318,9 +325,9 @@ fun DanmakuOverlay(
                     positionMs = pos,
                     isAlreadyTranslated = { text -> currentTranslateText?.invoke(text) != null },
                 )
-                upcoming.forEach(request)
+                requestBatch(upcoming)
                 if (!isPlaying) break
-                delay(1500)
+                delay(1000)
             }
         }
         Canvas(Modifier.fillMaxSize()) {
@@ -416,22 +423,6 @@ fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) 
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("显示弹幕", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Switch(settings.enabled, { onChange(settings.copy(enabled = it)) })
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("翻译弹幕与评论", style = MaterialTheme.typography.titleSmall)
-                Text("自动将日文弹幕与评论翻译为中文", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Switch(settings.translateComments, { onChange(settings.copy(translateComments = it)) })
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("发送时转为日语", style = MaterialTheme.typography.titleSmall)
-                Text("发送弹幕或评论前自动翻译为日语", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Switch(settings.translateOutgoingToJapanese, { onChange(settings.copy(translateOutgoingToJapanese = it)) })
         }
         Text("透明度 ${(settings.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
         Slider(settings.opacity, { onChange(settings.copy(opacity = it)) }, valueRange = 0.2f..1f)

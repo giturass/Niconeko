@@ -27,6 +27,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     private val coordinator = TranslationCoordinator(
         scope = viewModelScope,
         translateText = repository::translate,
+        translateBatch = repository::translateBatch,
         peekMemory = repository::peekCached,
         clearBackingCache = repository::clearCache,
         isCustomEndpoint = repository::isCustomEndpoint,
@@ -41,6 +42,10 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     fun translate(text: String) = coordinator.translate(text, priority = false)
 
     fun translate(text: String, priority: Boolean) = coordinator.translate(text, priority)
+
+    fun translateComment(text: String) = coordinator.translateComment(text)
+
+    fun updateDanmakuBatch(texts: List<String>) = coordinator.updateDanmakuBatch(texts)
 
     fun retry(text: String) = coordinator.retry(text)
 

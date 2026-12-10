@@ -52,30 +52,11 @@ internal fun PlayerCommentList(
     onSeek: ((Long) -> Unit)? = null,
     translationModel: TranslationViewModel? = null,
     translateComments: Boolean = false,
-    onToggleTranslateComments: ((Boolean) -> Unit)? = null,
     nicoruBusyIds: Set<String> = emptySet(),
     onNicoru: ((DanmakuComment) -> Unit)? = null,
 ) {
     val displayed = remember(comments, isLive) { if (isLive) comments.asReversed() else comments }
     Column(modifier) {
-        if (onToggleTranslateComments != null) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (displayed.isEmpty()) "评论" else "共 ${displayed.size} 条",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                FilterChip(
-                    selected = translateComments,
-                    onClick = { onToggleTranslateComments(!translateComments) },
-                    label = { Text(if (translateComments) "已开启中文翻译" else "翻译为中文") },
-                )
-            }
-        }
         if (loading && displayed.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -135,7 +116,7 @@ private fun CommentListItem(
     } else null
     LaunchedEffect(comment.body, activeTranslationModel) {
         if (activeTranslationModel != null && translationOutcome?.first == null) {
-            activeTranslationModel.translate(comment.body)
+            activeTranslationModel.translateComment(comment.body)
         }
     }
     val translatedText = translationOutcome?.first?.trim()?.takeIf { it.isNotEmpty() && it != comment.body }
@@ -232,7 +213,6 @@ internal fun PlayerCommentDialog(
     translateBeforeSend: Boolean = false,
     onTranslateToJapanese: (() -> Unit)? = null,
     onRestoreOriginal: (() -> Unit)? = null,
-    onToggleTranslateBeforeSend: ((Boolean) -> Unit)? = null,
 ) {
     val busy = sending || translating
     val count = commentBodyCodePointCount(body)
@@ -256,19 +236,17 @@ internal fun PlayerCommentDialog(
                     },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }))
-                if (onTranslateToJapanese != null || onToggleTranslateBeforeSend != null) {
+                if (onTranslateToJapanese != null) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (onTranslateToJapanese != null) {
-                            OutlinedButton(
-                                onClick = onTranslateToJapanese,
-                                enabled = !busy && body.isNotBlank(),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            ) {
-                                Text(if (translating) "转换中…" else "转为日语")
-                            }
+                        OutlinedButton(
+                            onClick = onTranslateToJapanese,
+                            enabled = !busy && body.isNotBlank(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text(if (translating) "转换中…" else "转为日语")
                         }
                         if (originalBody != null && onRestoreOriginal != null) {
                             TextButton(
@@ -278,14 +256,6 @@ internal fun PlayerCommentDialog(
                             ) {
                                 Text("还原原文")
                             }
-                        }
-                        if (onToggleTranslateBeforeSend != null) {
-                            FilterChip(
-                                selected = translateBeforeSend,
-                                enabled = !busy,
-                                onClick = { onToggleTranslateBeforeSend(!translateBeforeSend) },
-                                label = { Text("发送前转日语") },
-                            )
                         }
                     }
                 }
@@ -356,7 +326,6 @@ internal fun FullscreenCommentInput(
     modifier: Modifier = Modifier,
     translating: Boolean = false,
     translateToJapanese: Boolean = false,
-    onToggleTranslateToJapanese: (() -> Unit)? = null,
 ) {
     val busy = sending || translating
     val active = enabled && !busy
@@ -385,22 +354,6 @@ internal fun FullscreenCommentInput(
                     inner()
                 }
             })
-        if (onToggleTranslateToJapanese != null) {
-            Surface(
-                onClick = onToggleTranslateToJapanese,
-                enabled = active,
-                shape = RoundedCornerShape(12.dp),
-                color = if (translateToJapanese) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
-                contentColor = if (translateToJapanese) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.padding(end = 2.dp),
-            ) {
-                Text(
-                    text = "日",
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
-        }
         IconButton(onClick = onSend, enabled = canSend, modifier = Modifier.size(40.dp)) {
             if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
             else Icon(NicoSymbol.Arrow.vector, if (translateToJapanese) "转为日语并发送弹幕" else "发送弹幕",

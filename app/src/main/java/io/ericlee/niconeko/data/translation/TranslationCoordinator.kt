@@ -19,11 +19,13 @@ import kotlinx.coroutines.launch
 class TranslationCoordinator(
     private val scope: CoroutineScope,
     private val translateText: suspend (String) -> String,
+    private val translateBatch: (suspend (List<String>) -> Map<String, String>)? = null,
     private val peekMemory: (String) -> String? = { null },
     private val clearBackingCache: suspend () -> Unit = {},
     private val isCustomEndpoint: () -> Boolean = { false },
-    private val maxEntries: Int = 256,
+    private val maxEntries: Int = 1024,
     private val maxPending: Int = 128,
+    private val maxBatchSize: Int = TranslationRepository.MAX_BATCH_ITEMS,
 ) {
     private val states = LinkedHashMap<String, TranslationState>(32, 0.75f, true)
     private val flows = HashMap<String, MutableStateFlow<TranslationState?>>()
@@ -34,7 +36,9 @@ class TranslationCoordinator(
 
     private val pending = LinkedHashSet<String>()
     private val priorityPending = LinkedHashSet<String>()
-    private var activeText: String? = null
+    private val danmakuPending = LinkedHashSet<String>()
+    private val commentListPending = LinkedHashSet<String>()
+    private val activeTexts = HashSet<String>()
     private var worker: Job? = null
     private var cacheClearJob: Job? = null
     private var generation = 0
@@ -64,7 +68,9 @@ class TranslationCoordinator(
         if (text.isBlank()) return
         val state = states[text]
         if (state != null) {
-            if (priority && state.loading && pending.remove(text)) priorityPending.add(text)
+            if (priority && state.loading && (pending.remove(text) || commentListPending.remove(text))) {
+                priorityPending.add(text)
+            }
             return
         }
         peekMemory(text)?.let { cached ->
@@ -72,6 +78,51 @@ class TranslationCoordinator(
             return
         }
         enqueue(text, priority)
+    }
+
+    /** Enqueue a visible comment list item to be translated together in a single batch request. */
+    fun translateComment(text: String) {
+        if (text.isBlank()) return
+        if (states[text] != null || text in activeTexts) return
+        peekMemory(text)?.let { cached ->
+            update(text, TranslationState(translated = cached))
+            return
+        }
+        if (commentListPending.size >= maxPending) {
+            val oldest = commentListPending.firstOrNull()
+            if (oldest != null) {
+                commentListPending.remove(oldest)
+                if (states[oldest]?.loading == true) {
+                    states.remove(oldest)
+                    flows[oldest]?.value = null
+                }
+            }
+        }
+        update(text, TranslationState(loading = true))
+        commentListPending.add(text)
+        startWorker()
+    }
+
+    /**
+     * Replace the pending danmaku batch with the latest playback window so stale comments that
+     * already scrolled past are dropped immediately instead of wasting network requests.
+     */
+    fun updateDanmakuBatch(texts: List<String>) {
+        danmakuPending.clear()
+        if (texts.isEmpty()) return
+        for (text in texts) {
+            if (danmakuPending.size >= maxBatchSize) break
+            if (text.isBlank() || text in activeTexts) continue
+            val existing = states[text]
+            if (existing?.translated != null || existing?.loading == true) continue
+            val cached = peekMemory(text)
+            if (cached != null) {
+                update(text, TranslationState(translated = cached))
+                continue
+            }
+            danmakuPending.add(text)
+        }
+        if (danmakuPending.isNotEmpty()) startWorker()
     }
 
     fun retry(text: String) {
@@ -84,9 +135,11 @@ class TranslationCoordinator(
         generation++
         worker?.cancel()
         worker = null
-        activeText = null
+        activeTexts.clear()
         pending.clear()
         priorityPending.clear()
+        danmakuPending.clear()
+        commentListPending.clear()
         val iterator = states.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
@@ -155,36 +208,126 @@ class TranslationCoordinator(
         val newWorker = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 while (true) {
-                    val queue = if (priorityPending.isNotEmpty()) priorityPending else pending
-                    val text = queue.firstOrNull() ?: break
-                    queue.remove(text)
-                    activeText = text
-                    try {
-                        val translated = translateText(text)
-                        if (generation == startedGeneration) {
-                            update(text, TranslationState(translated = translated))
-                            mutableRevision.value += 1
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        if (generation == startedGeneration) update(text, TranslationState(error = when (error) {
-                            is TranslationException -> error.message
-                            is SocketTimeoutException -> "翻译请求超时，请重试。"
-                            else -> if (isCustomEndpoint()) "无法连接自定义翻译服务，暂时显示原文。" else "无法连接 Bilibili 翻译服务，暂时显示原文。"
-                        }))
+                    val priorityItem = priorityPending.firstOrNull()
+                    if (priorityItem != null) {
+                        priorityPending.remove(priorityItem)
+                        runSingle(priorityItem, startedGeneration)
+                        continue
                     }
-                    activeText = null
+                    if (danmakuPending.isNotEmpty()) {
+                        val batch = drainBatch(danmakuPending)
+                        runBatch(batch, startedGeneration, reportErrors = false)
+                        continue
+                    }
+                    if (commentListPending.isNotEmpty()) {
+                        val batch = drainBatch(commentListPending)
+                        runBatch(batch, startedGeneration, reportErrors = true)
+                        continue
+                    }
+                    val normalItem = pending.firstOrNull() ?: break
+                    pending.remove(normalItem)
+                    runSingle(normalItem, startedGeneration)
                 }
             } finally {
                 if (generation == startedGeneration) {
                     worker = null
-                    activeText = null
+                    activeTexts.clear()
                 }
             }
         }
         worker = newWorker
         newWorker.start()
+    }
+
+    private fun drainBatch(queue: LinkedHashSet<String>): List<String> {
+        val batch = ArrayList<String>(minOf(queue.size, maxBatchSize))
+        val iterator = queue.iterator()
+        while (iterator.hasNext() && batch.size < maxBatchSize) {
+            batch.add(iterator.next())
+            iterator.remove()
+        }
+        return batch
+    }
+
+    private suspend fun runSingle(text: String, startedGeneration: Int) {
+        activeTexts.add(text)
+        try {
+            val translated = translateText(text)
+            if (generation == startedGeneration) {
+                update(text, TranslationState(translated = translated))
+                mutableRevision.value += 1
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (generation == startedGeneration) update(text, TranslationState(error = errorMessage(error)))
+        } finally {
+            activeTexts.remove(text)
+        }
+    }
+
+    private suspend fun runBatch(batch: List<String>, startedGeneration: Int, reportErrors: Boolean) {
+        if (batch.isEmpty()) return
+        val batchExecutor = translateBatch
+        if (batchExecutor == null || batch.size == 1) {
+            for (item in batch) {
+                if (generation != startedGeneration) return
+                if (reportErrors) {
+                    runSingle(item, startedGeneration)
+                } else {
+                    activeTexts.add(item)
+                    try {
+                        val translated = translateText(item)
+                        if (generation == startedGeneration) {
+                            update(item, TranslationState(translated = translated))
+                            mutableRevision.value += 1
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Danmaku overlay stays on original text without sticking an error state.
+                    } finally {
+                        activeTexts.remove(item)
+                    }
+                }
+            }
+            return
+        }
+        activeTexts.addAll(batch)
+        try {
+            val translatedMap = batchExecutor(batch)
+            if (generation == startedGeneration) {
+                var resolvedAny = false
+                for (item in batch) {
+                    val translated = translatedMap[item]
+                    if (translated != null) {
+                        update(item, TranslationState(translated = translated))
+                        resolvedAny = true
+                    } else if (reportErrors && states[item]?.loading == true) {
+                        states.remove(item)
+                        flows[item]?.value = null
+                    }
+                }
+                if (resolvedAny) mutableRevision.value += 1
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (generation == startedGeneration) {
+                if (reportErrors) {
+                    val message = errorMessage(error)
+                    for (item in batch) update(item, TranslationState(error = message))
+                }
+            }
+        } finally {
+            activeTexts.removeAll(batch.toSet())
+        }
+    }
+
+    private fun errorMessage(error: Exception): String = when (error) {
+        is TranslationException -> error.message ?: "翻译失败，请重试。"
+        is SocketTimeoutException -> "翻译请求超时，请重试。"
+        else -> if (isCustomEndpoint()) "无法连接自定义翻译服务，暂时显示原文。" else "无法连接 Bilibili 翻译服务，暂时显示原文。"
     }
 
     private fun update(text: String, state: TranslationState) {
