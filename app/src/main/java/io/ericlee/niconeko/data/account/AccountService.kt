@@ -15,6 +15,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -24,7 +25,7 @@ import okhttp3.Response
 
 data class AccountProfile(val userId: String, val nickname: String, val avatarUrl: String?, val isPremium: Boolean)
 
-internal class SessionRejected : IOException("登录已失效，请重新导入 Cookie。")
+internal class SessionRejected : IOException("登录已失效，请重新登录。")
 
 /** Read-only account endpoint used by account.nicovideo.jp, also documented in niconicojs. */
 internal class AccountService(
@@ -35,8 +36,9 @@ internal class AccountService(
         callTimeoutSeconds = 25,
     ).build(),
 ) {
-    // Never forward a manually supplied Cookie to a redirect target.
-    private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    // A verified account cookie is fixed per request and cannot be forwarded by redirects.
+    private val client = client.newBuilder().cookieJar(CookieJar.NO_COOKIES)
+        .followRedirects(false).followSslRedirects(false).build()
 
     suspend fun verify(session: String): AccountProfile = suspendCancellableCoroutine { continuation ->
         val request = Request.Builder().url(endpoint)

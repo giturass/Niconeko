@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.account.AccountState
+import io.ericlee.niconeko.data.account.AccountSocialState
 import io.ericlee.niconeko.data.actions.RemoteLibraryState
 import io.ericlee.niconeko.ui.AccountCard
 import io.ericlee.niconeko.ui.components.EmptyPanel
@@ -28,13 +29,16 @@ import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
-internal fun MyAccountScreen(account: AccountState, onLogin: () -> Unit, onLogout: () -> Unit,
-    onHistory: () -> Unit, onFavorites: () -> Unit, onWatchLater: () -> Unit, onSettings: () -> Unit) {
+internal fun MyAccountScreen(account: AccountState, social: AccountSocialState, onLogin: () -> Unit,
+    onLogout: () -> Unit, onRefreshSocial: () -> Unit,
+    onNotifications: () -> Unit, onHistory: () -> Unit, onFavorites: () -> Unit,
+    onWatchLater: () -> Unit, onSettings: () -> Unit, unreadCount: Int? = null, hasUnread: Boolean = false) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("我的", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        AccountCard(account, onLogin, onLogout)
+        AccountCard(account, social, onLogin, onLogout, onRefreshSocial)
+        MyPageEntry(NicoSymbol.Bell, "消息通知", onNotifications, unreadCount, hasUnread)
         MyPageEntry(NicoSymbol.History, "观看记录", onHistory)
         MyPageEntry(NicoSymbol.Bookmark, "收藏", onFavorites)
         MyPageEntry(NicoSymbol.History, "稍后再看", onWatchLater)
@@ -43,13 +47,17 @@ internal fun MyAccountScreen(account: AccountState, onLogin: () -> Unit, onLogou
 }
 
 @Composable
-private fun MyPageEntry(symbol: NicoSymbol, title: String, onClick: () -> Unit) {
+private fun MyPageEntry(symbol: NicoSymbol, title: String, onClick: () -> Unit,
+    unreadCount: Int? = null, hasUnread: Boolean = false) {
     Card(onClick = onClick, shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             NicoIcon(symbol)
             Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (unreadCount != null && unreadCount > 0) Badge {
+                Text(if (unreadCount > 99) "99+" else unreadCount.toString())
+            } else if (hasUnread) Badge()
         }
     }
 }

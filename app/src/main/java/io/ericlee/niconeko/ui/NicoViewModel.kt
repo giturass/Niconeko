@@ -15,6 +15,15 @@ import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.creator.FollowController
 import io.ericlee.niconeko.data.creator.FollowRepository
 import io.ericlee.niconeko.data.account.AccountRepository
+import io.ericlee.niconeko.data.account.AccountSocialController
+import io.ericlee.niconeko.data.account.AccountSocialService
+import io.ericlee.niconeko.data.account.AccountSocialState
+import io.ericlee.niconeko.data.notifications.NotificationsController
+import io.ericlee.niconeko.data.notifications.NotificationsRepository
+import io.ericlee.niconeko.data.notifications.NotificationsState
+import io.ericlee.niconeko.data.notifications.SystemNotifications
+import io.ericlee.niconeko.data.notifications.SystemNotificationMessage
+import io.ericlee.niconeko.data.account.OfficialLoginSession
 import io.ericlee.niconeko.data.account.AccountCookieJar
 import io.ericlee.niconeko.data.actions.VideoActionController
 import io.ericlee.niconeko.data.actions.VideoActionRepository
@@ -47,6 +56,14 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     private val controller = FeedController(repository, viewModelScope)
     private val searchController = FeedController(repository, viewModelScope)
     private val accountRepository = AccountRepository(application)
+    private val socialController = AccountSocialController(viewModelScope, AccountSocialService())
+    private val systemNotifications = SystemNotifications(application)
+    private val notificationsController = NotificationsController(viewModelScope,
+        NotificationsRepository(accountRepository::sessionCookie)) { userId, items ->
+        systemNotifications.deliver(userId, items.map {
+            SystemNotificationMessage(it.id, it.title, it.body, unread = !it.read)
+        })
+    }
     private val liveController = LiveFeedController(viewModelScope, LiveDiscoveryRepository(), accountRepository::sessionCookie)
     private val recommendationsController = RecommendationsController(viewModelScope,
         RecommendationsRepository(accountRepository::sessionCookie))
@@ -78,6 +95,14 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     val genres = mutableGenres.asStateFlow()
     private var genresJob: Job? = null
     val account = accountRepository.state
+    val notifications = combine(account, notificationsController.state) { account, notifications ->
+        if (account.revision == notifications.accountRevision) notifications
+        else NotificationsState(accountRevision = account.revision, requiresLogin = !account.hasSession)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, NotificationsState())
+    val accountSocial = combine(account, socialController.state) { account, social ->
+        if (account.hasSession && account.profile?.userId == social.userId && account.revision == social.accountRevision) social
+        else AccountSocialState(accountRevision = account.revision)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, AccountSocialState())
     val ranking = rankingController.state
     val activities = activityController.state
 
@@ -106,6 +131,10 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             account.map { it.revision }.distinctUntilChanged().collect {
                 val snapshot = account.value
+                val notificationUser = snapshot.profile?.userId.takeIf { snapshot.hasSession }
+                systemNotifications.accountChanged(notificationUser, snapshot.revision)
+                notificationsController.accountChanged(notificationUser, snapshot.revision)
+                socialController.select(snapshot.profile?.userId.takeIf { snapshot.hasSession }, snapshot.revision)
                 actionController.accountChanged(snapshot.revision, snapshot.hasSession)
                 remoteLibraryController.accountChanged(snapshot.revision, snapshot.hasSession)
                 liveController.accountChanged(snapshot.revision, snapshot.hasSession)
@@ -139,19 +168,64 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     private fun validCategory(category: String) = category == "全部" || genres.value.items.any { it.label == category }
 
     fun sessionCookie(): String? = accountRepository.sessionCookie()
-    fun login(cookie: String) {
-        accountJob?.cancel()
-        accountJob = viewModelScope.launch { accountRepository.login(cookie) }
+    private var webLoginPending = false
+    fun beginWebLogin(): Boolean {
+        if (webLoginPending) return false
+        cancelLogin()
+        webLoginPending = true
+        return true
     }
-    fun cancelLogin() { accountRepository.cancelPending(); accountJob?.cancel() }
+    fun completeWebLogin(attemptId: Long) {
+        webLoginPending = false
+        val session = OfficialLoginSession.take(attemptId) ?: return
+        accountJob?.cancel()
+        accountJob = viewModelScope.launch { accountRepository.completeLogin(session) }
+    }
+    fun cancelWebLogin(attemptId: Long) {
+        webLoginPending = false
+        OfficialLoginSession.cancel(attemptId)
+    }
+    fun cancelLogin() {
+        OfficialLoginSession.discard()
+        accountRepository.cancelPending()
+        accountJob?.cancel()
+    }
     fun refreshAccount() {
         accountJob?.cancel()
         accountJob = viewModelScope.launch { accountRepository.refresh() }
     }
+    fun switchAccount(userId: String) {
+        cancelLogin()
+        accountJob = viewModelScope.launch { accountRepository.switchAccount(userId) }
+    }
+    fun refreshAccountSocial() {
+        val snapshot = account.value
+        socialController.select(snapshot.profile?.userId.takeIf { snapshot.hasSession }, snapshot.revision)
+        socialController.refresh()
+    }
+    fun cancelAccountSocial() = socialController.cancel()
+    fun notificationsAllowed(): Boolean = systemNotifications.permissionAvailable()
+    fun onNotificationPermissionChanged() = systemNotifications.permissionChanged()
+    fun setNotificationsForeground(active: Boolean) {
+        systemNotifications.foregroundActive(active)
+        notificationsController.foregroundActive(active)
+        if (active) systemNotifications.permissionChanged()
+    }
+    fun selectNotifications(active: Boolean) {
+        val snapshot = account.value
+        notificationsController.accountChanged(snapshot.profile?.userId.takeIf { snapshot.hasSession }, snapshot.revision)
+        notificationsController.select(active)
+    }
+    fun refreshNotifications() { notificationsController.refreshUnread(); notificationsController.refresh() }
+    fun loadMoreNotifications() = notificationsController.loadMore()
+    fun markNotificationRead(id: String) {
+        val snapshot = account.value
+        notificationsController.accountChanged(snapshot.profile?.userId.takeIf { snapshot.hasSession }, snapshot.revision)
+        notificationsController.markRead(id)
+    }
     fun logout() {
         accountJob?.cancel()
         accountRepository.logout()
-        activityController.reset()
     }
     fun activatePage(page: String) {
         activePage = page
@@ -177,6 +251,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
             "Activity" -> if (account.value.hasSession && activities.value.activities.isEmpty() && !activities.value.loading) activityController.refresh()
             "Search" -> if (searchRequested && searchFeed.value.videos.isEmpty() && !searchFeed.value.loading) searchController.refresh()
             "Live" -> resumeLive()
+            "My" -> refreshAccountSocial()
         }
     }
     fun selectRankingTerm(term: RankingTerm) = rankingController.selectTerm(term)
@@ -189,6 +264,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun loadMoreActivities() = activityController.loadMore()
 
     private fun onFollowChanged() {
+        refreshAccountSocial()
         activityController.reset()
         if (activePage == "Activity" && account.value.hasSession) activityController.refresh()
     }

@@ -203,7 +203,7 @@ private fun JsonObject.toCreator(): Creator? {
 private fun String?.secureImage(): String = orEmpty().replaceFirst("http://", "https://")
 private fun invalidResponse(): Nothing = throw CommunityException("服务返回了无法读取的数据，请稍后重试。")
 private fun serviceError(status: Int) = CommunityException(when (status) {
-    401 -> "登录已失效，请重新导入 Cookie 后重试。"
+    401 -> "登录已失效，请重新登录后重试。"
     403 -> "服务拒绝访问，请检查账号权限或稍后重试。"
     429 -> "请求过于频繁，请稍后再试。"
     else -> "内容暂时无法加载（HTTP $status），请稍后重试。"

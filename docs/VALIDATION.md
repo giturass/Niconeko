@@ -348,7 +348,7 @@ android.os.NetworkOnMainThreadException
 
 ## 待设备验证
 
-- 有效 Cookie 导入、设备 Keystore、重启恢复、账号切换/退出、会话过期、真实关注动态与登录权限播放。
+- 有效邮箱密码登录、官方人机验证、邮箱 / 验证器验证码、设备 Keystore、重启恢复、账号切换/退出、会话过期、真实关注动态与登录权限播放。
 - 四项导航、头像弹层、官方分区全局翻译、搜索分区原文切换及返回后的滚动位置。
 - 有效账号新建收藏夹自动更新、弱网提示与重读；直播 UP 主主页 / 返回小窗、登录后关注 / 取消关注与账号切换。
 - 真机连续播放、跳转、清晰度切换、离开应用后的续播及暂停状态保持。
@@ -393,3 +393,138 @@ android.os.NetworkOnMainThreadException
 - 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`；`git diff --check` 通过。
 
 以上为编译、JVM 行为/协议解析、静态检查和 APK 资源核对；本轮未安装或完成最终 APK 的真机播放及真实账号验收。
+
+
+## 邮箱密码登录（2026-12-10）
+
+登录方式改为原生邮箱、密码输入，接入当前官方密码 API、Turnstile 人机验证和邮箱 / TOTP 六位验证码；已登录入口为“切换账号”。界面只保留必要输入、验证控件、操作及中文错误，无登录教程或迁移说明。旧 Cookie 导入与请求头解析删除，旧 `encrypted_session` 直接丢弃；新会话使用独立存储字段、Keystore key、AAD 和版本 2 密文，不迁移旧登录。
+
+官方旧密码端点实测 404，当前密码端点无 Turnstile token 时实测 403 / FORBIDDEN。官网现行 JS 核对了密码 / MFA 的字段、headers、响应模型及验证控件参数，详见 [账号协议](ACCOUNT_PROTOCOL.md)。人机验证使用独立 WebView 控件，不加载账号表单、不接收邮箱或密码；Media3 原生播放器保持原实现。控件包含失败、设备不支持、过期和 45 秒超时重试，关闭释放消息端口与 WebView。原生请求禁止自动重试密码 / 验证码 POST，可信跳转有上限，Cookie 只在仍有效的响应完成后提交到临时容器。
+
+使用仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 与原依赖镜像实际执行：
+
+```sh
+/data/data/com.termux/files/home/tmp/nicoflow-tooling/build-niconeko.sh \
+  -I /data/data/com.termux/files/home/tmp/nicoflow-tooling/media-session-repository.init.gradle \
+  testDebugUnitTest lintDebug assembleDebug
+```
+
+该脚本调用仓库 `./gradlew`，最终三个任务全部成功，耗时 3 分 19 秒：
+
+- 49 个套件、400 项单测，0 失败、0 错误、0 跳过；本轮新增 18 项，覆盖官方初始化 Cookie、邮箱与密码字段保真、MFA 两种类型与错码重试、后台取消后继续验证、释放与迟到响应隔离、跳转限制、拒绝伪成功、禁止 POST 自动重试、失效与普通 HTML 403 区分、旧密文丢弃、新密文恢复及验证成功后持久化。
+- Kotlin / Java 编译、资源处理与 Debug APK 打包通过。Lint 0 错误、0 致命错误、26 条建议，未禁用检查；新增验证控件的 JavaScript 启用建议已复核，仅用于官方 Turnstile，资源域、消息端口与生命周期受到限制。
+- APK：`app/build/outputs/apk/debug/app-debug.apk`，20,063,972 字节（19.13 MiB）；ZIP CRC 完整性检查通过，aapt2 核实名称 Niconeko、包名 `io.ericlee.niconeko`、versionName 0.3.10 / versionCode 14、minSdk 26 / targetSdk 37。
+- SHA-256：`7cb7870b292dd8530a6921efe3f43266359f6760f0efe25933bd3325c5cf1051`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`；最终 `git diff --check` 通过。
+
+本轮完成真实接口未授权探测、官方源码核对、TLS MockWebServer 协议边界、JVM 状态 / 加密测试和最终 APK 编译 / 静态检查。没有有效账号，未完成设备上的 Turnstile 验证、真实账号成功登录 / Set-Cookie、邮箱 / 验证器验证码或登录后播放与写入验收；也未重新进行最终 APK 的真机播放长测。编译和单测通过不等同这些真机行为已经验证。
+
+
+## 人机验证加载修复（2026-12-10）
+
+用户反馈打开登录弹窗后即显示验证失败，尚未提交邮箱密码。确认旧验证 WebView 资源规则与官方当前内容存在冲突：只允许精确 `challenges.cloudflare.com`，拒绝内部 `about:blank` / `about:srcdoc`，关闭第三方 Cookie；官方当前首级 iframe 的 CSP 还使用多个挑战和兼容性探测域。没有浏览器请求轨迹，不能把其中某个请求断言为本次设备失败的唯一根因。
+
+实际只读证据：官方 `api.js` 生成的首级 `turnstile/f/...` iframe 请求 HTTP 200，正文 663,070 字节，其 CSP 明确列出 `hagen.challenges.cloudflare.com`、`brunhild.challenges.cloudflare.com`、算法探测挑战子域、`dnstest.dev`、`ca1.cloudflarecaptcha.com` 和 `ca2.cloudflarecaptcha.com`；包含内部 blob 框架 / worker。官方 [移动集成](https://developers.cloudflare.com/turnstile/get-started/mobile-implementation/) 也要求允许内部空白框架，并建议支持 Cookie 与存储。未执行挑战、未取得验证 token、未读取任何账号凭据。
+
+修复允许上述 HTTPS 官方挑战域、严格挑战子域与精确探测域，内部 about / 可信 origin 的 blob 仅对子框架开放；第三方 Cookie 仅在验证控件启用。所有顶层导航、非 HTTPS 网络、文件 / content / 任意外域仍禁止。TLS 错误始终取消连接：仅主脚本和实际首级 `f/if` iframe 的失败立即提示，可选能力探测失败交给官方控件判断。CSP 脚本 nonce 保持一致，显式设置 base / history URL，消息端口只发至固定官方 origin，取消对回调 URL 字符串的依赖。
+
+界面仍仅显示必要状态和操作。错误区分环境、网络、HTTP、证书、脚本、超时及官方挑战码；只允许有界纯数字码进入中文错误，不回显脚本异常、URL、Cookie 或 token。
+
+使用原仓库外 Termux JDK / SDK / ARM64 aapt2 与依赖镜像运行 `./gradlew testDebugUnitTest lintDebug assembleDebug`，最终源码检查全部通过，耗时 3 分 37 秒：
+
+- 50 个套件、410 项单测，0 失败、0 错误、0 跳过；新增 10 项资源 / 错误边界测试，覆盖实际官方域、伪后缀、内部框架、blob 来源、所有主页面导航拒绝、`f/if` 首级路径、能力探测与关键资源区分、错误码分类及凭据隐私边界。
+- Kotlin 编译和 Debug APK 打包成功；Lint 0 错误、0 致命错误、26 条建议，未禁用检查。
+- APK：`app/build/outputs/apk/debug/app-debug.apk` 与同内容 `Niconeko-0.3.10-verification-fix-debug.apk`，20,064,203 字节（19.13 MiB）；ZIP CRC 完整性校验通过。已核对打包 DEX 包含新增策略、探测域和最终 `f|if` 路径匹配。
+- SHA-256：`c925b5fb62e606fb2fd78ff5aaa182d21cd91e2dde10b234006f10522b142bed`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`；最终 `git diff --check` 通过。
+
+本地 Android 15 的已选 WebView 为 158.0.8127.92，组件存在。独立 `app_process` 能读取 provider / UA，但无法访问需要正常 Activity 宿主的 Settings provider，因此没有运行到真实控件加载；该宿主限制不算用户故障证据。未安装额外探针应用，未完成本 APK 在正常 Activity 中的验证码或有效账号登录实测，不能把上述编译、单测与公开 iframe HTTP 200 当作真实人机验证已通过。
+
+
+## 直接加载官方登录页（2026-12-10）
+
+按用户要求删除自建 Turnstile HTML、验证码消息桥、原生密码 / MFA 登录服务及对应测试，改为独立 `AccountLoginActivity` 直接加载官方 `https://account.nicovideo.jp/login?site=niconico`。邮箱密码、人机验证、二次验证由官网原始页面完成，不注入 JavaScript、不读取密码表单。根页面保留重复启动保护，页面只增加中文登录标题、关闭及必要加载 / 错误 / 重试，播放器仍为原生 Media3。
+
+官网入口只读 GET 实际 HTTP 303 到同域 SPA，SPA 与网站首页 HTTP 200；当前允许主页面跳转为精确 `account.nicovideo.jp` / `www.nicovideo.jp` / `api.id.nicovideo.jp` 的 HTTPS 默认端口。子资源由官网正常加载，允许 HTTPS 与内嵌 about / blob / data，禁止文件、content、明文与任意外域主页面。无自建挑战、验证码绕过或网页登录 API 参数构造。
+
+每次登录清空本应用 WebView 的旧 Cookie 后才加载官网；实际浏览器会话只经内存一次性槽和非敏感 attemptId 交接，Intent / Bundle 不包含凭据。结束前先销毁网页再等待 Cookie 清理，失败可重试；去邮箱时只暂停，不丢官方 MFA 页面。会话再由原生官方资料接口验证，且加密保存成功后才激活账号。旧 Cookie 导入和旧密文不迁移，版本 2 新会话存储继续使用。
+
+实际使用同一仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 与依赖镜像执行 `./gradlew testDebugUnitTest lintDebug assembleDebug`，最终全部成功，耗时 4 分 31 秒：
+
+- 50 个测试套件、407 项单测，0 失败、0 错误、0 跳过。移除自建密码 / 验证策略测试，新增 16 项官方页面 URL、唯一 Cookie 提取和交接 owner 测试，并更新账号仓库 23 项边界测试，覆盖账号隔离、迟到结果、身份更新、存储失败与旧格式丢弃。
+- Kotlin 编译、资源处理及 Debug APK 打包通过；Lint 0 错误、0 致命错误、24 条警告及 1 条提示，未禁用检查。
+- APK：`app/build/outputs/apk/debug/app-debug.apk` 与同内容 `Niconeko-0.3.10-official-login-debug.apk`，20,048,347 字节（19.12 MiB），ZIP CRC 完整性验证通过。aapt2 核实包名 `io.ericlee.niconeko`、versionName 0.3.10 / versionCode 14、minSdk 26 / targetSdk 37，最终资源表存在包 id 7f 和应用启动主题。
+- 最终 APK DEX 包含新登录 Activity、一次性会话槽与官方入口，不含旧 CredentialLoginService、VerificationWidget、AccountVerificationKt 或 VerificationPolicy。
+- SHA-256：`14c5e12d5480c7612ec098886980f92c664cceca7e67cb182db58bf6bf287ee5`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`；最终 `git diff --check` 通过。
+
+尚未安装本 APK 或用有效账号完成官网 WebView、验证码、Cookie 成功回传、Keystore / 重启恢复及登录后播放验收。标准 Activity 解决了本实现对自建验证页与 Dialog 宿主的依赖，但没有用户异常栈，不能宣称此前“验证环境不可用”已被真机复现并定位为某个 Context 异常。以上公开 HTTP 行为、编译、JVM 边界和 APK 静态检查，与真实登录及播放验收分别记录。
+
+
+## 首页刷新、纸风车与多账号会话（2026-12-10）
+
+- 首页 `PullToRefreshBox` 与列表加载圆圈曾同时显示，移除列表圆圈后由 Material 3 显示唯一刷新指示器；底栏动态使用四叶纸风车原生矢量。
+- “我的”改用无卡片背景的账号信息区，移除绿色“已登录”和登录说明，头像昵称右侧显示真实粉丝数、已关注数；未知数量显示“—”，真实失败可重试。账号面板提供保存账号列表、添加账号、退出当前账号。
+- 多个官方登录会话与当前选择使用同一版本 3 AES/GCM 密文保存，按 UID 更新；已有官方版本 2 会话验证后升级，废弃的手工导入仍不迁移。切换重新验证身份，持久化成功后才激活；失败或关闭面板取消切换并保留当前身份。退出仅删除当前账号，其他保存账号仍可选择，写盘失败不清空当前账号状态。
+- 当前会话失效或恢复时 UID 错配只删除当前保存项；统计与推荐、动态、收藏、历史、关注按账号变更清理旧状态，旧账号统计的迟到结果不能覆盖新账号。
+
+真实公开数量接口 `GET https://nvapi.nicovideo.jp/v1/users/{userId}` 无 Cookie 实测：用户 `1` HTTP 200，`followerCount=1571`、`followeeCount=0`；用户 `4` HTTP 200，`followerCount=11213`、`followeeCount=90`。请求独立于登录验证，失败不使会话失效或阻断播放；未构造粉丝或关注列表。
+
+使用原仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 和依赖镜像运行仓库要求的 `./gradlew testDebugUnitTest lintDebug assembleDebug`，最终三个任务全部成功，耗时 3 分 50 秒：
+
+- 53 个套件、438 项单测，0 失败、0 错误、0 跳过。新增多账号重启恢复、去重、切换失败/取消、写盘失败、退出保留其他账号、身份错配、v2 升级/加密篡改，以及统计字段/零值/未知值、Cookie 隔离、取消/迟到响应/账号 revision 隔离与失败重试。
+- Kotlin / Java 编译、资源处理、APK 打包通过；Lint 0 错误、0 致命错误、24 条警告及 1 条提示，未禁用检查。首轮在新增统计控制器上遇到 Lint 内部 `AsyncExecutionService.getService` 异常，冻结源码后完整重跑成功。
+- APK：`app/build/outputs/apk/debug/app-debug.apk` 与同内容 `Niconeko-0.3.10-multi-account-debug.apk`，20,058,292 字节（19.13 MiB），ZIP CRC 检查通过。aapt2 核实应用名 Niconeko、包名 `io.ericlee.niconeko`、versionName 0.3.10 / versionCode 14、targetSdk 37。
+- SHA-256：`174ef0911767edd03e3734a3e299537016d1ab3e1432616bc3dc7c7283c9e16f`。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`；`git diff --check` 通过。
+
+以上分别为公开统计接口成功、JVM 行为与加密测试、源码编译/静态检查及 APK 核对。未使用有效账号完成两个真实账号的登录、Keystore 设备重启恢复和切换验收；也未安装最终 APK 验收下拉刷新、账号区布局或重新进行真机播放长测。
+
+
+## 卡片样式恢复与四叶轮调整（2026-12-10）
+
+按后续反馈，动态图标仅保留四片旋转对称的直角叶轮，整体横平竖直，没有外框、方形背景、手柄或中心圆。“我的”与首页头像弹层均恢复原 `AccountCard`：24dp 圆角、surfaceContainerLow 背景、20dp 内边距、16dp 内容间距、64dp 头像；切换账号与退出登录恢复同排等宽 Material 3 实心 Button。真实粉丝/关注数量和多账号会话功能继续保留，切换账号通过独立选择面板完成，没有添加说明文案。
+
+使用同一仓库外工具链运行 `./gradlew testDebugUnitTest lintDebug assembleDebug`，三个任务全部成功，耗时 3 分 9 秒。53 个套件、438 项单测通过，0 失败/错误/跳过；Lint 0 错误，24 条警告及 1 条提示；`git diff --check` 通过。
+
+APK：`app/build/outputs/apk/debug/app-debug.apk` 与同内容 `Niconeko-0.3.10-style-fix-debug.apk`，20,063,214 字节（19.13 MiB），ZIP CRC 检查通过；SHA-256：`6f4183b4f26fde2da4b86fc83b0d7ef333211d74d79975dc16eab2141311d47d`。本轮为界面样式修改，没有新增协议或持久化行为；未安装最终 APK 验收界面，也未重新进行真实账号或播放长测。
+
+
+## 消息通知、角标和系统提醒（2026-12-10）
+
+“已关注”改为“关注”，粉丝与关注标签和 UID 共用同一 Row 的文字基线；原登录卡片、头像尺寸和实心按钮保留。“我的”新增消息通知入口，位于观看记录前，入口与底栏“我的”根据官方 bell 状态显示红点，不把重要通知数或已加载页数冒充全量未读数。消息页使用真实标题、正文、图片、时间与 read 状态，支持刷新、官方 nextUrl 分页、登录/失败重试；点击列表消息后经官方 PUT 确认才改变已读状态，相关视频、直播和用户主页走原生页面。
+
+官方 CommonHeader 3.13.6 与 inform 当前脚本确认了 `api.oshirasebox.nicovideo.jp` 的 GET `/v1/bell`、GET `/v1/box?offset=0&importantOnly=false`、PUT `/v1/notifications/{id}/read?header=pc` 和 `data.nextUrl` 分页。无 Cookie 对前两接口实测 HTTP 401 / UNAUTHORIZED；没有使用有效账号读取消息或向真实账号写已读。固定请求会话，禁止重定向和响应 Cookie 保存；取消与账号 revision 使旧结果失效。协议来源及解析边界见 [消息通知协议](NOTIFICATIONS_PROTOCOL.md)。
+
+系统消息通过 WorkManager 2.12.0 在有通知权限、联网且应用后台时按最小 15 分钟周期同步，首次建立历史基线，随后仅提醒新出现的未读消息。每账号去重记录有界，单次最多 5 条、系统保留最多 8 条；切换/退出取消旧任务和旧提醒。Worker 只读验证固定会话，并在投递前再核验当前加密保存的账号、会话和任务 epoch，避免后台验证覆盖多账号存储。Android 13+ 在进入消息页时首次请求通知权限，拒绝后应用内列表/角标仍可用；设置铃铛可打开系统通知设置。锁屏公开内容不含正文，系统通知点击只导航消息页；已读写由列表显式点击触发。
+
+此功能是后台同步后的本机 Android 提醒，没有注册 Niconico 对本应用的远程推送，不称为官方实时推送；通知权限、系统后台调度和省电限制会影响实际时机。
+
+消息通知代码最终使用同一仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 和依赖镜像执行 `./gradlew testDebugUnitTest lintDebug assembleDebug`，三个任务全部成功，耗时 3 分 55 秒：
+
+- 57 个套件、472 项单测通过，0 失败、0 错误、0 跳过。新增 34 项覆盖官方请求/已读/nextUrl/限制响应、通知状态的账号和 revision 隔离/取消/分页/失败重试/100页上限、已读401登录入口、系统提醒初次基线/去重/有界记录与通知入口参数。
+- Kotlin / Java、资源处理、打包通过；Lint 0 错误、27 条警告及 1 条提示，未禁用检查。资源处理期间 ARM64 aapt2 输出临时 package 7f 引用提示，最终资源表与 APK 核对存在 `io.ericlee.niconeko id=7f`、消息通知小图标及启动主题。
+- APK：`app/build/outputs/apk/debug/Niconeko-0.3.10-notifications-debug.apk`，24,571,535 字节（23.43 MiB），ZIP CRC 检查通过；SHA-256：`e1bff5b6c80b23a5502cca4ce0b82bd983c8f5c643f27d5342736eef7097ee3a`。清单包含 POST_NOTIFICATIONS、WorkManager 初始化器与调度服务。
+- 报告：`app/build/reports/tests/testDebugUnitTest/index.html`、`app/build/reports/lint-results-debug.html`；`git diff --check` 通过。
+
+以上为官方源码核对、真实未授权 GET、JVM 协议/状态/去重测试和最终 APK 编译/静态检查；没有有效账号完成消息成功读取/点击已读，也未安装最终 APK 验收通知权限、后台重启与系统触达、账号切换、卡片基线或真机播放。
+
+
+## 直播搜索栏、卡片字号与动态标题（2026-12-10）
+
+直播搜索栏使用共享 NicoSearchField 的可选灰底样式：28dp 圆角、surfaceContainerHigh、18dp 内边距、14dp 图标间距和 bodyLarge，与视频首页搜索入口对齐；仍为原生直接输入，保留键盘搜索、编号/链接直达与焦点清理。视频搜索继续使用原有默认样式。直播卡片标题与视频卡片一样按紧凑开关选择 bodyMedium/titleMedium，字重 Semibold；主播/观看数字号与 10dp 内边距、3dp 元信息间距同步，真实直播状态保留。
+
+动态页视频缩略图下方标题仅改为 maxLines=1 和原有末尾 Ellipsis，原文/自动翻译共用同一 Text。通用视频卡片和详情页未修改，详情仍保留原展开阅读。此轮仅界面样式与文本布局，没有变更网络协议、分页或持久化，也未增加实现镜像测试。
+
+最终包含消息通知与直播/动态调整的源码再次执行 `./gradlew testDebugUnitTest lintDebug assembleDebug` 全部成功，耗时 4 分 42 秒。57 个套件、472 项单测全部通过，0 失败/错误/跳过；Lint 0 错误、27 条警告及 1 条提示，未禁用检查。新增灰底 BasicTextField 保留当前受支持的受控值 API，编译有弃用建议，不是编译失败。
+
+最终 APK：`app/build/outputs/apk/debug/app-debug.apk` 与同内容 `Niconeko-0.3.10-notifications-ui-debug.apk`，24,571,535 字节（23.43 MiB），ZIP CRC 检查通过；SHA-256：`ffcbb3fd7050e687ac004e48922c769b1db300f76e06de6b94f3031a52dd7c78`。DEX 核对包含通知仓库、后台 Worker 和新版灰底共享搜索参数；清单包含通知权限和 WorkManager 初始化，资源表有正确应用 package id 7f、消息图标及启动主题。`git diff --check` 通过。
+
+验证范围为源码编译、JVM 行为/协议测试、静态检查和 APK 核对；未安装最终包验收直播搜索触摸/键盘、各字体缩放下的卡片与基线、动态标题及真实账号/系统通知触达，也未重新进行真机播放长测。
+
+
+## 翻译设置文案移除与提交检查（2026-12-10）
+
+按要求删除设置“翻译”卡片下方“需要翻译的公开文本将发送至 Bilibili，译文可能存在误译。”说明。自动翻译开关、清除缓存、真实翻译网络与失败回退保持原实现，未新增测试。提交前在同一仓库外工具链执行 `./gradlew testDebugUnitTest lintDebug assembleDebug` 全部成功，耗时 4 分 19 秒；57 个套件、472 项单测通过，0 失败/错误/跳过；Lint 0 错误、27 条警告及 1 条提示，Debug APK 打包成功，`git diff --check` 通过。
+
+GitHub 的四项 Release 签名 Secret 名称已核对存在，Android 与 Release APK 工作流均为 active。此次将推送全部源码/测试/文档改动，推送触发 Android，并单独以 `create_release=false` 启动签名 Release APK 构建；远程结果以对应 Actions 运行页面为准，不把本机 Debug 构建称为 Release 签名成功。

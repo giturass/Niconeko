@@ -1,6 +1,13 @@
 package io.ericlee.niconeko.ui
 
 import android.app.Activity
+import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import io.ericlee.niconeko.data.account.OfficialLoginPolicy
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -41,6 +48,7 @@ import io.ericlee.niconeko.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
@@ -59,6 +67,9 @@ import io.ericlee.niconeko.ui.actions.VideoActionLoginDialog
 import io.ericlee.niconeko.ui.actions.MyAccountScreen
 import io.ericlee.niconeko.ui.actions.AccountLibraryScreen
 import io.ericlee.niconeko.ui.history.WatchHistoryScreen
+import io.ericlee.niconeko.ui.notifications.NotificationsScreen
+import io.ericlee.niconeko.ui.notifications.NotificationTarget
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import io.ericlee.niconeko.ui.creator.rememberCreator
 import io.ericlee.niconeko.ui.creator.CreatorPresentation
 import io.ericlee.niconeko.ui.creator.CreatorProfileScreen
@@ -74,10 +85,18 @@ private enum class Destination(val label: String, val symbol: NicoSymbol) {
     Activity("动态", NicoSymbol.Activity), My("我的", NicoSymbol.Person),
 }
 
-private enum class MyPage { Account, History, Favorites, WatchLater, Settings }
+private enum class MyPage { Account, Notifications, History, Favorites, WatchLater, Settings }
 
 @Composable
-fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationViewModel = viewModel()) {
+private fun DestinationIcon(destination: Destination, hasUnread: Boolean) {
+    if (destination == Destination.My && hasUnread) BadgedBox(badge = { Badge() }) {
+        NicoIcon(destination.symbol, "我的，有未读消息")
+    } else NicoIcon(destination.symbol)
+}
+
+@Composable
+fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationViewModel = viewModel(),
+    notificationTarget: NotificationTarget? = null, onNotificationHandled: () -> Unit = {}) {
     val settings by model.settings.collectAsStateWithLifecycle()
     val homeFeed by model.feed.collectAsStateWithLifecycle()
     val liveFeed by model.liveFeed.collectAsStateWithLifecycle()
@@ -95,8 +114,21 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     var searching by rememberSaveable { mutableStateOf(false) }
     var homeLive by rememberSaveable { mutableStateOf(false) }
     var showAccountSheet by remember { mutableStateOf(false) }
+    var showSwitcherSheet by remember { mutableStateOf(false) }
     var showLogin by remember { mutableStateOf(false) }
+    var switchingTo by remember { mutableStateOf<String?>(null) }
     val account by model.account.collectAsStateWithLifecycle()
+    val accountSocial by model.accountSocial.collectAsStateWithLifecycle()
+    val notifications by model.notifications.collectAsStateWithLifecycle()
+    val openAccountLogin: () -> Unit = {
+        if (account.savedAccounts.isNotEmpty()) showSwitcherSheet = true else showLogin = true
+    }
+    LaunchedEffect(account.loading, account.profile?.userId, switchingTo) {
+        if (!account.loading && switchingTo != null && account.hasSession && account.profile?.userId == switchingTo) {
+            switchingTo = null
+            showSwitcherSheet = false
+        }
+    }
     LaunchedEffect(account.revision) { homeGrid.scrollToItem(0) }
     val follow by model.follow.collectAsStateWithLifecycle()
     val videoActions by model.videoActions.collectAsStateWithLifecycle()
@@ -106,6 +138,51 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     val watchHistory by model.watchHistory.collectAsStateWithLifecycle()
     val actionSnackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val permissionPreferences = remember(context) { context.getSharedPreferences("niconeko_notification_ui", android.content.Context.MODE_PRIVATE) }
+    var notificationsAllowed by remember { mutableStateOf(model.notificationsAllowed()) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationsAllowed = model.notificationsAllowed()
+        model.onNotificationPermissionChanged()
+    }
+    val notificationSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        notificationsAllowed = model.notificationsAllowed()
+        model.onNotificationPermissionChanged()
+    }
+    val requestNotificationPermission: () -> Unit = {
+        val denied = Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
+            Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        val activity = context as? Activity
+        val canAsk = !permissionPreferences.getBoolean("requested", false) ||
+            (Build.VERSION.SDK_INT >= 33 && activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true)
+        if (denied && canAsk) {
+            permissionPreferences.edit().putBoolean("requested", true).apply()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            notificationSettingsLauncher.launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        }
+    }
+    val loginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val attemptId = result.data?.getLongExtra(OfficialLoginPolicy.EXTRA_ATTEMPT_ID, 0L) ?: 0L
+            model.completeWebLogin(attemptId)
+        } else {
+            val attemptId = result.data?.getLongExtra(OfficialLoginPolicy.EXTRA_ATTEMPT_ID, 0L) ?: 0L
+            model.cancelWebLogin(attemptId)
+        }
+    }
+    LaunchedEffect(showLogin) {
+        if (showLogin) {
+            showLogin = false
+            if (model.beginWebLogin()) {
+                try { loginLauncher.launch(Intent(context, AccountLoginActivity::class.java)) }
+                catch (_: Exception) {
+                    model.cancelWebLogin(0L)
+                    android.widget.Toast.makeText(context, "无法打开登录页面。", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
     val inPictureInPicture = rememberPictureInPictureMode()
     val actionLifecycle = LocalLifecycleOwner.current.lifecycle
     val restoredVideoId = remember { PlaybackService.currentVideo.value?.id }
@@ -127,6 +204,28 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     }
     val showingHistory = destination == Destination.My && myPage == MyPage.History &&
         !searching && profile == null && (video == null || minimized) && !inPictureInPicture
+    val showingNotifications = destination == Destination.My && myPage == MyPage.Notifications &&
+        !searching && profile == null && (video == null || minimized) && !inPictureInPicture
+    LaunchedEffect(showingNotifications, account.hasSession) {
+        if (showingNotifications && account.hasSession && Build.VERSION.SDK_INT >= 33 &&
+            !permissionPreferences.getBoolean("requested", false) && ContextCompat.checkSelfPermission(context,
+                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestNotificationPermission()
+    }
+    LaunchedEffect(notificationTarget, account.loading, account.profile?.userId) {
+        val target = notificationTarget
+        if (target != null && !account.loading) {
+            searching = false
+            selectedProfile = null
+            profileReturnVideoId = null
+            minimized = video != null
+            destination = Destination.My
+            myPage = MyPage.Notifications
+            if (!account.hasSession || account.profile?.userId != target.userId) {
+                if (account.savedAccounts.isNotEmpty()) showSwitcherSheet = true else showLogin = true
+            }
+            onNotificationHandled()
+        }
+    }
     val creator = video?.let {
         if (it.isLive) CreatorPresentation(creator = it.creator?.takeIf(Creator::isValid))
         else rememberCreator(it, enabled = !minimized && !inPictureInPicture)
@@ -146,30 +245,40 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
         model.selectRemoteLibrary(activeLibraryKind)
     }
     LaunchedEffect(showingHistory, account.revision) { model.selectWatchHistory(showingHistory) }
+    LaunchedEffect(showingNotifications, account.revision) { model.selectNotifications(showingNotifications) }
     val activeActionsVideo by rememberUpdatedState(video?.takeIf { !it.isLive && !minimized && !inPictureInPicture })
     val showingLiveFeed by rememberUpdatedState(destination == Destination.Home && homeLive && !searching && profile == null && (video == null || minimized))
     val showingHomeFeed by rememberUpdatedState(destination == Destination.Home && !homeLive && !searching && profile == null && (video == null || minimized))
     val resumedHistory by rememberUpdatedState(showingHistory)
     val resumedLibraryKind by rememberUpdatedState(activeLibraryKind)
+    val accountSheetVisible by rememberUpdatedState(showAccountSheet || showSwitcherSheet)
+    val showingMyAccount by rememberUpdatedState(destination == Destination.My && myPage == MyPage.Account &&
+        !searching && profile == null && (video == null || minimized))
     DisposableEffect(model, actionLifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     model.cancelVideoActions(); model.cancelRemoteLibrary(); model.cancelLive()
                     model.cancelHome(); model.cancelWatchHistory()
+                    model.cancelAccountSocial()
+                    model.setNotificationsForeground(false)
                 }
                 Lifecycle.Event.ON_START -> {
+                    notificationsAllowed = model.notificationsAllowed()
+                    model.setNotificationsForeground(true)
                     activeActionsVideo?.let(model::refreshVideoActions)
                     if (resumedLibraryKind != null) model.refreshRemoteLibrary()
                     if (showingLiveFeed) model.resumeLive()
                     if (showingHomeFeed) model.resumeHome()
                     if (resumedHistory) model.selectWatchHistory(true)
+                    if (showingMyAccount || accountSheetVisible) model.refreshAccountSocial()
                 }
                 else -> Unit
             }
         }
         actionLifecycle.addObserver(observer)
-        onDispose { actionLifecycle.removeObserver(observer) }
+        if (actionLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.setNotificationsForeground(true)
+        onDispose { actionLifecycle.removeObserver(observer); model.setNotificationsForeground(false) }
     }
     LaunchedEffect(actionFeedback) {
         actionFeedback?.takeIf { !it.requiresLogin }?.let {
@@ -180,6 +289,8 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     DisposableEffect(model) { onDispose {
         model.clearCreator(); model.selectVideoActions(null); model.selectRemoteLibrary(null); model.cancelLive()
         model.cancelHome(); model.cancelWatchHistory()
+        model.cancelAccountSocial()
+        model.selectNotifications(false)
     } }
     val openVideo: (Video) -> Unit = {
         translationModel.cancelPending()
@@ -208,6 +319,25 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
         selectedProfile = null
         if (video != null && video.id == profileReturnVideoId) minimized = false
         profileReturnVideoId = null
+    }
+    val openNotification: (io.ericlee.niconeko.data.notifications.NotificationItem) -> Unit = { item ->
+        model.markNotificationRead(item.id)
+        val url = item.targetUrl?.toHttpUrlOrNull()
+        val path = url?.pathSegments.orEmpty()
+        val id = path.getOrNull(1)
+        when {
+            url?.isHttps == true && url.host in setOf("www.nicovideo.jp", "nicovideo.jp") &&
+                path.size == 2 && path.firstOrNull() == "watch" && id != null && videoIdPattern.matches(id) ->
+                openVideo(Video(id, item.body.ifBlank { item.title }, "", countsKnown = false))
+            url?.isHttps == true && url.host == "live.nicovideo.jp" && path.size == 2 &&
+                path.firstOrNull() == "watch" && id != null && parseLiveProgramId(id) != null ->
+                openLive(LiveProgram(id = id, title = item.body.ifBlank { item.title }))
+            url?.isHttps == true && url.host in setOf("www.nicovideo.jp", "nicovideo.jp") &&
+                path.size == 2 && path.firstOrNull() == "user" && id != null && Creator(id, "").isValid ->
+                openCreator(Creator(id, ""))
+            item.targetUrl != null -> android.widget.Toast.makeText(context, "该消息暂不支持应用内打开。", android.widget.Toast.LENGTH_SHORT).show()
+            else -> Unit
+        }
     }
     val navigate: (Destination) -> Unit = { target ->
         translationModel.cancelPending()
@@ -264,7 +394,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                             Spacer(Modifier.height(40.dp))
                             Destination.entries.forEach { target ->
                                 NavigationRailItem(destination == target, { navigate(target) },
-                                    icon = { NicoIcon(target.symbol) }, label = { Text(target.label) })
+                                    icon = { DestinationIcon(target, notifications.hasUnread == true) }, label = { Text(target.label) })
                             }
                         }
                         Scaffold(
@@ -279,7 +409,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                                 ) {
                                     Destination.entries.forEach { target ->
                                         NavigationBarItem(destination == target, { navigate(target) },
-                                            icon = { NicoIcon(target.symbol) }, label = { Text(target.label) })
+                                            icon = { DestinationIcon(target, notifications.hasUnread == true) }, label = { Text(target.label) })
                                     }
                                 } else if (mini) Spacer(Modifier.height(systemBottom))
                                 }
@@ -293,7 +423,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                                             onBack = closeCreator, onOpen = openVideo,
                                             onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
                                             follow = follow, onToggleFollow = model::toggleFollow,
-                                            onRefreshFollow = model::refreshFollow, onLogin = { showLogin = true })
+                                            onRefreshFollow = model::refreshFollow, onLogin = openAccountLogin)
                                         searching || destination == Destination.Home -> {
                                             Column(Modifier.fillMaxSize()) {
                                             if (!searching) HomeHeader(homeLive,
@@ -331,30 +461,38 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                                         destination == Destination.My && myPage == MyPage.History -> WatchHistoryScreen(
                                             state = watchHistory, account = account, settings = settings,
                                             translationModel = translationModel, favorites = favorites, watchLater = watchLater,
-                                            onBack = { myPage = MyPage.Account }, onLogin = { showLogin = true },
+                                            onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
                                             onRefresh = model::refreshWatchHistory, onLoadMore = model::loadMoreWatchHistory,
                                             onOpen = openVideo, onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
+                                        )
+                                        destination == Destination.My && myPage == MyPage.Notifications -> NotificationsScreen(
+                                            state = notifications, account = account, notificationsAllowed = notificationsAllowed,
+                                            onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
+                                            onRefresh = model::refreshNotifications, onLoadMore = model::loadMoreNotifications,
+                                            onOpen = openNotification, onRequestPermission = requestNotificationPermission,
                                         )
                                         destination == Destination.My && myPage != MyPage.Account -> AccountLibraryScreen(
                                             kind = myPage.name, state = remoteLibrary,
                                             account = account, settings = settings, translationModel = translationModel,
                                             favorites = favorites, watchLater = watchLater,
-                                            onBack = { myPage = MyPage.Account }, onLogin = { showLogin = true },
+                                            onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
                                             onRefresh = model::refreshRemoteLibrary, onLoadMore = model::loadMoreRemoteLibrary,
                                             onSelectList = model::selectLibraryList, onOpen = openVideo,
                                             onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
                                             onDeleteList = model::deleteFavoriteList,
                                         )
-                                        destination == Destination.My -> MyAccountScreen(account,
-                                            onLogin = { showLogin = true }, onLogout = model::logout,
+                                        destination == Destination.My -> MyAccountScreen(account, accountSocial,
+                                            onLogin = openAccountLogin, onLogout = model::logout,
+                                            onRefreshSocial = model::refreshAccountSocial,
+                                            onNotifications = { myPage = MyPage.Notifications },
                                             onHistory = { myPage = MyPage.History },
                                             onFavorites = { myPage = MyPage.Favorites },
                                             onWatchLater = { myPage = MyPage.WatchLater },
-                                            onSettings = { myPage = MyPage.Settings })
+                                            onSettings = { myPage = MyPage.Settings }, hasUnread = notifications.hasUnread == true)
                                         destination == Destination.Ranking -> RankingScreen(model, settings, translationModel, favorites, watchLater, openVideo,
                                             onSearch = { searching = true })
                                         destination == Destination.Activity -> ActivityScreen(model, settings, translationModel, favorites, watchLater, openVideo,
-                                            onLogin = { showLogin = true }, onSearch = { searching = true }, onOpenCreator = openCreator)
+                                            onLogin = openAccountLogin, onSearch = { searching = true }, onOpenCreator = openCreator)
 
                                     }
                                 }
@@ -385,7 +523,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                         retainExistingSession = video.id == restoredVideoId && account.revision == 0L,
                         creator = creator ?: CreatorPresentation(), follow = follow,
                         onToggleFollow = model::toggleFollow, onRefreshFollow = model::refreshFollow,
-                        onLogin = { showLogin = true },
+                        onLogin = openAccountLogin,
                         onOpenCreator = openCreator,
                         onLiveMetadata = { updated ->
                             val current = selectedVideo?.let { Json.decodeFromString<Video>(it) }
@@ -407,8 +545,18 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
             }
         }
         if (showAccountSheet) ProfileSheet(account, { showAccountSheet = false },
-            { showAccountSheet = false; showLogin = true }, model::logout)
-        if (showLogin) AccountDialog(account, model::login, { showLogin = false }, model::cancelLogin)
+            onLogin = { showAccountSheet = false; openAccountLogin() }, onLogout = model::logout,
+            social = accountSocial, onRefreshSocial = model::refreshAccountSocial)
+        if (showSwitcherSheet) AccountSwitcherSheet(account, {
+                if (switchingTo != null) model.cancelLogin()
+                switchingTo = null
+                showSwitcherSheet = false
+            },
+            { switchingTo = null; showSwitcherSheet = false; showLogin = true },
+            onSwitch = { userId ->
+                if (account.hasSession && userId == account.profile?.userId) showSwitcherSheet = false
+                else { switchingTo = userId; model.switchAccount(userId) }
+            }, onLogout = { switchingTo = null; model.logout() })
         favoriteDialog?.let { picker ->
             FavoritePickerSheet(picker, model::toggleFavoriteList, model::createFavoriteList,
                 onDeleteList = model::deleteFavoriteList,
@@ -416,7 +564,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
         }
         actionFeedback?.takeIf { it.requiresLogin }?.let { feedback ->
             VideoActionLoginDialog(feedback,
-                onLogin = { model.dismissFeedback(); model.dismissFavoriteDialog(); showLogin = true },
+                onLogin = { model.dismissFeedback(); model.dismissFavoriteDialog(); openAccountLogin() },
                 onDismiss = model::dismissFeedback)
         }
     }
@@ -575,11 +723,6 @@ private fun FeedScreen(
                 IconButton(onClick = { query = ""; onSearch("") }) { NicoIcon(NicoSymbol.Close, "清除搜索") }
             }
         }
-        if (feed.loading) item(span = { GridItemSpan(maxLineSpan) }) {
-            Box(Modifier.fillMaxWidth().padding(60.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-        }
         if (!feed.loading && feed.videos.isEmpty() && feed.error == null) item(span = { GridItemSpan(maxLineSpan) }) {
             EmptyPanel(NicoSymbol.Search,
                 if (recommendations) "暂无推荐" else if (searchMode && feed.query.isBlank()) "想看点什么？" else "还没有找到",
@@ -657,9 +800,6 @@ private fun SettingsScreen(settings: AppSettings, onTheme: (ThemeMode) -> Unit, 
                     else NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(18.dp))
                 }
             }
-            Text("需要翻译的公开文本将发送至 Bilibili，译文可能存在误译。",
-                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SettingsSection("关于") {

@@ -4,28 +4,23 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import coil.compose.AsyncImage
-import io.ericlee.niconeko.R
 import io.ericlee.niconeko.data.account.AccountState
+import io.ericlee.niconeko.data.account.AccountSocialState
 import io.ericlee.niconeko.ui.components.NicoIcon
 import io.ericlee.niconeko.ui.components.NicoSymbol
+import io.ericlee.niconeko.ui.components.compactCount
 
 @Composable
 internal fun AccountAvatar(avatarUrl: String?, onClick: () -> Unit) {
@@ -47,15 +42,9 @@ internal fun PageHeader(title: String, subtitle: String, onSearch: () -> Unit) {
 }
 
 @Composable
-internal fun AccountCard(state: AccountState, onLogin: () -> Unit, onLogout: () -> Unit) {
+internal fun AccountCard(state: AccountState, social: AccountSocialState, onLogin: () -> Unit,
+    onLogout: () -> Unit, onRefreshSocial: () -> Unit) {
     val profile = state.profile
-    val status = when {
-        state.loading -> "验证中"
-        state.error != null && state.hasSession -> "验证失败 · 原登录保留"
-        state.error != null -> "验证失败"
-        state.hasSession -> "已登录"
-        else -> "游客"
-    }
     Card(shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -72,20 +61,27 @@ internal fun AccountCard(state: AccountState, onLogin: () -> Unit, onLogout: () 
                     }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(profile?.nickname ?: if (state.hasSession) "Niconico 账号" else "欢迎来到 ${stringResource(R.string.app_name)}",
-                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(profile?.let { "UID ${it.userId}" } ?: "登录后同步账号收藏与稍后再看",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(profile?.nickname ?: "未登录", modifier = Modifier.weight(1f).alignByBaseline(),
+                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (state.hasSession) {
+                            AccountCountNumber(social.counts?.followerCount, Modifier.alignByBaseline())
+                            AccountCountNumber(social.counts?.followingCount, Modifier.alignByBaseline())
+                        }
+                    }
+                    profile?.let {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("UID ${it.userId}", modifier = Modifier.weight(1f).alignByBaseline(),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (state.hasSession) {
+                                AccountCountLabel("粉丝", Modifier.alignByBaseline())
+                                AccountCountLabel("关注", Modifier.alignByBaseline())
+                            }
+                        }
+                    }
                 }
-                val signedIn = state.hasSession && !state.loading && state.error == null
-                val lightBackground = MaterialTheme.colorScheme.surfaceContainerLow.red > 0.5f
-                Text(status, style = MaterialTheme.typography.labelMedium,
-                    color = when {
-                        signedIn -> if (lightBackground) Color(0xFF16763B) else Color(0xFF81D99B)
-                        state.error != null && !state.loading -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }, modifier = Modifier.widthIn(max = 104.dp))
             }
             if (profile?.isPremium == true) Surface(shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.tertiaryContainer, contentColor = MaterialTheme.colorScheme.onTertiaryContainer) {
@@ -96,9 +92,16 @@ internal fun AccountCard(state: AccountState, onLogin: () -> Unit, onLogout: () 
             state.error?.let { error ->
                 Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
+            social.error?.let { error ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(error, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onRefreshSocial, enabled = !social.loading) { Text("重试") }
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onLogin, enabled = !state.loading, modifier = Modifier.weight(1f)) {
-                    Text(if (state.hasSession) "更新Cookies" else "登录账号")
+                    Text(if (state.hasSession || state.savedAccounts.isNotEmpty()) "切换账号" else "登录账号")
                 }
                 if (state.hasSession) {
                     Button(onClick = onLogout, modifier = Modifier.weight(1f)) { Text("退出登录") }
@@ -109,44 +112,76 @@ internal fun AccountCard(state: AccountState, onLogin: () -> Unit, onLogout: () 
 }
 
 @Composable
-internal fun AccountDialog(state: AccountState, onLogin: (String) -> Unit, onDismiss: () -> Unit, onCancel: () -> Unit) {
-    // Credentials deliberately stay out of saved instance state and ViewModel UI state.
-    var cookie by remember { mutableStateOf("") }
-    var submitted by remember { mutableStateOf(false) }
-    val error = state.error
-    LaunchedEffect(state.loading, state.error, state.profile) {
-        if (submitted && !state.loading && state.error == null && state.profile != null) {
-            cookie = ""
-            onDismiss()
-        }
-    }
-    val dismiss = { cookie = ""; onCancel(); onDismiss() }
-    AlertDialog(onDismissRequest = dismiss,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        text = {
-            OutlinedTextField(value = cookie, onValueChange = { cookie = it }, enabled = !state.loading,
-                label = { Text("Session Cookie") }, modifier = Modifier.fillMaxWidth(),
-                visualTransformation = PasswordVisualTransformation(), singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                isError = error != null,
-                supportingText = if (error == null) null else { { Text(error) } })
-        },
-        confirmButton = { TextButton(enabled = cookie.isNotBlank() && !state.loading, onClick = {
-            submitted = true
-            onLogin(cookie)
-            cookie = ""
-        }) { Text(if (state.loading) "正在验证…" else "验证并登录") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
+private fun AccountCountNumber(count: Long?, modifier: Modifier) {
+    Text(count?.let(::compactCount) ?: "—", modifier = modifier.width(48.dp),
+        style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
+        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun AccountCountLabel(label: String, modifier: Modifier) {
+    Text(label, modifier = modifier.width(48.dp), textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ProfileSheet(state: AccountState, onDismiss: () -> Unit, onLogin: () -> Unit, onLogout: () -> Unit) {
+internal fun ProfileSheet(state: AccountState, onDismiss: () -> Unit, onLogin: () -> Unit,
+    onLogout: () -> Unit, social: AccountSocialState, onRefreshSocial: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            AccountCard(state, onLogin, onLogout)
+            AccountCard(state, social, onLogin, onLogout, onRefreshSocial)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AccountSwitcherSheet(state: AccountState, onDismiss: () -> Unit, onLogin: () -> Unit,
+    onSwitch: (String) -> Unit, onLogout: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("切换账号", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.savedAccounts.forEach { saved ->
+                val selected = state.hasSession && saved.userId == state.profile?.userId
+                Surface(onClick = { onSwitch(saved.userId) }, enabled = !state.loading,
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.size(44.dp)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                NicoIcon(NicoSymbol.Person)
+                                saved.avatarUrl?.takeIf(String::isNotBlank)?.let {
+                                    AsyncImage(it, contentDescription = null, modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                        contentScale = ContentScale.Crop)
+                                }
+                            }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(saved.nickname, style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("UID ${saved.userId}", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (selected) RadioButton(selected = true, onClick = null)
+                    }
+                }
+            }
+            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onLogin, enabled = !state.loading, modifier = Modifier.weight(1f)) {
+                    Text(if (state.savedAccounts.isEmpty()) "登录账号" else "添加账号")
+                }
+                if (state.hasSession) Button(onClick = onLogout, enabled = !state.loading,
+                    modifier = Modifier.weight(1f)) { Text("退出登录") }
+            }
         }
     }
 }

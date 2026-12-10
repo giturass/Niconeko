@@ -21,6 +21,7 @@ data class AccountState(
     val hasSession: Boolean = false,
     /** Changes when the verified credential changes; never exposes any part of the credential. */
     val revision: Long = 0,
+    val savedAccounts: List<SavedAccount> = emptyList(),
 )
 
 class AccountRepository internal constructor(
@@ -31,6 +32,7 @@ class AccountRepository internal constructor(
 
     private val lock = Any()
     private var savedSession: String? = null
+    private var snapshot = SessionSnapshot()
     private var restored = false
     private var generation = 0L
     private var activeJob: Job? = null
@@ -40,10 +42,12 @@ class AccountRepository internal constructor(
     /** Returns only a remotely verified session; call refresh at application startup. */
     fun sessionCookie(): String? = synchronized(lock) { savedSession.takeIf { mutableState.value.hasSession } }
 
-    suspend fun login(cookieInput: String) = verify(cookieInput)
-    suspend fun refresh() = verify(null)
+    /** Accepts only the raw session returned automatically by the official login page. */
+    suspend fun completeLogin(session: String) = verify(session)
+    suspend fun refresh() = verify()
+    suspend fun switchAccount(userId: String) = verify(switchTo = userId)
 
-    private suspend fun verify(cookieInput: String?) = coroutineScope {
+    private suspend fun verify(session: String? = null, switchTo: String? = null) = coroutineScope {
         val job = currentCoroutineContext().job
         val operation = synchronized(lock) {
             activeJob?.cancel()
@@ -54,35 +58,46 @@ class AccountRepository internal constructor(
         }
         try {
             withContext(Dispatchers.IO) {
-                val candidate = if (cookieInput != null) SessionCookie.parse(cookieInput) else synchronized(lock) {
-                    if (!restored) {
-                        savedSession = try {
-                            store.read()?.let(SessionCookie::parse)
-                        } catch (_: Exception) {
-                            runCatching { store.clear() }
-                            throw IOException("无法恢复本机登录凭据，请重新导入 Cookie。")
-                        }
-                        restored = true
+                val (candidate, expectedUserId) = synchronized(lock) {
+                    job.ensureActive()
+                    if (operation != generation) return@withContext
+                    restore()
+                    val credential = when {
+                        session != null -> SessionCookie.parse(session)
+                        switchTo != null -> snapshot.accounts.firstOrNull { it.account.userId == switchTo }?.session
+                            ?: throw IOException("该账号未保存，请重新登录。")
+                        else -> snapshot.activeSession()
                     }
-                    savedSession
+                    credential to if (session == null) switchTo ?: snapshot.activeUserId else null
                 }
                 if (candidate == null) return@withContext
+                job.ensureActive()
                 val profile = service.verify(candidate)
+                if (expectedUserId != null && profile.userId != expectedUserId) {
+                    if (switchTo == null) throw SessionRejected()
+                    else throw IOException("账号凭据与保存的账号不一致，请重新登录。")
+                }
                 synchronized(lock) {
                     if (operation != generation) return@synchronized
                     job.ensureActive()
-                    // Only a verified import is persisted. Failed imports leave an existing login intact.
-                    if (cookieInput != null) {
-                        try { store.write(candidate) } catch (_: Exception) {
-                            throw IOException("无法安全保存登录凭据，请检查设备存储空间后重试。")
-                        }
+                    // Persist the entire verified account set before publishing the new active identity.
+                    val metadata = SavedAccount(profile.userId, profile.nickname, profile.avatarUrl)
+                    val oldIndex = snapshot.accounts.indexOfFirst { it.account.userId == profile.userId }
+                    val accounts = snapshot.accounts.toMutableList()
+                    val stored = StoredAccount(metadata, candidate)
+                    if (oldIndex == -1) accounts.add(stored) else accounts[oldIndex] = stored
+                    val updated = SessionSnapshot(accounts, profile.userId)
+                    try { persist(updated) } catch (_: Exception) {
+                        throw IOException("无法安全保存登录凭据，请检查设备存储空间后重试。")
                     }
                     val changed = !mutableState.value.hasSession || candidate != savedSession ||
                         profile.userId != mutableState.value.profile?.userId
                     savedSession = candidate
+                    snapshot = updated
                     restored = true
                     mutableState.value = AccountState(profile = profile, hasSession = true,
-                        revision = mutableState.value.revision + if (changed) 1 else 0)
+                        revision = mutableState.value.revision + if (changed) 1 else 0,
+                        savedAccounts = snapshot.metadata())
                 }
             }
         } catch (error: CancellationException) {
@@ -90,12 +105,14 @@ class AccountRepository internal constructor(
         } catch (error: Exception) {
             synchronized(lock) {
                 if (operation == generation) {
-                    if (error is SessionRejected && cookieInput == null) {
+                    if (error is SessionRejected && session == null && switchTo == null) {
                         savedSession = null
                         restored = true
-                        val deleted = runCatching { store.clear() }.isSuccess
+                        snapshot = SessionSnapshot(snapshot.accounts.filterNot { it.account.userId == snapshot.activeUserId })
+                        val deleted = runCatching { persist(snapshot) }.isSuccess
                         mutableState.value = AccountState(error = if (deleted) error.message else
-                            "登录已失效，但本机凭据未能删除，请重试退出登录。", revision = mutableState.value.revision + 1)
+                            "登录已失效，但本机凭据未能删除，请重试退出登录。", revision = mutableState.value.revision + 1,
+                            savedAccounts = snapshot.metadata())
                     } else {
                         mutableState.value = mutableState.value.copy(error = when (error) {
                             is IOException, is IllegalArgumentException -> error.message
@@ -114,6 +131,25 @@ class AccountRepository internal constructor(
         }
     }
 
+    /** Called with the repository lock held, on IO for verification operations. */
+    private fun restore() {
+        if (restored) return
+        try {
+            snapshot = SessionSnapshotCodec.decode(store.read())
+            mutableState.value = mutableState.value.copy(savedAccounts = snapshot.metadata())
+        } catch (_: Exception) {
+            runCatching { store.clear() }
+            snapshot = SessionSnapshot()
+            throw IOException("无法恢复登录状态，请重新登录。")
+        } finally {
+            restored = true
+        }
+    }
+
+    private fun persist(updated: SessionSnapshot) {
+        if (updated.accounts.isEmpty()) store.clear() else store.write(SessionSnapshotCodec.encode(updated))
+    }
+
     /** Invalidate the pending verification before cancelling its job; keep the current identity. */
     fun cancelPending() = synchronized(lock) {
         generation += 1
@@ -122,15 +158,22 @@ class AccountRepository internal constructor(
         mutableState.value = mutableState.value.copy(loading = false)
     }
 
-    /** Removes only this application's credential; does not revoke the browser's Niconico login. */
+    /** Removes only the current credential without invalidating any other saved account. */
     fun logout() = synchronized(lock) {
         generation += 1
         activeJob?.cancel()
         activeJob = null
-        savedSession = null
-        restored = true
-        val deleted = runCatching { store.clear() }.isSuccess
-        mutableState.value = AccountState(revision = mutableState.value.revision + 1,
-            error = if (deleted) null else "本机登录凭据未能删除，请检查存储空间后重试退出登录。")
+        try {
+            restore()
+            val updated = SessionSnapshot(snapshot.accounts.filterNot { it.account.userId == snapshot.activeUserId })
+            persist(updated)
+            snapshot = updated
+            savedSession = null
+            mutableState.value = AccountState(revision = mutableState.value.revision + 1,
+                savedAccounts = snapshot.metadata())
+        } catch (_: Exception) {
+            mutableState.value = mutableState.value.copy(loading = false,
+                error = "本机登录凭据未能删除，请检查存储空间后重试退出登录。")
+        }
     }
 }

@@ -29,10 +29,16 @@ internal class EncryptedSessionStore(
     constructor(context: Context) : this(
         object : CredentialBlobStore {
             private val preferences = context.applicationContext.getSharedPreferences("niconeko_account", Context.MODE_PRIVATE)
-            override fun read(): String? = preferences.getString("encrypted_session", null)
+            override fun read(): String? {
+                // The former imported session is discarded, never decrypted or migrated.
+                if (preferences.contains("encrypted_session") && !preferences.edit().remove("encrypted_session").commit()) {
+                    throw IOException("无法清除旧登录状态，请重试。")
+                }
+                return preferences.getString("email_password_session", null)
+            }
             override fun write(value: String?) {
-                val edit = preferences.edit()
-                if (value == null) edit.remove("encrypted_session") else edit.putString("encrypted_session", value)
+                val edit = preferences.edit().remove("encrypted_session")
+                if (value == null) edit.remove("email_password_session") else edit.putString("email_password_session", value)
                 if (!edit.commit()) throw IOException("无法保存登录状态，请检查设备存储空间。")
             }
         }, ::accountKey,
@@ -41,12 +47,16 @@ internal class EncryptedSessionStore(
     override fun read(): String? {
         val encoded = blobs.read() ?: return null
         val parts = encoded.split('.')
-        require(parts.size == 3 && parts[0] == "1") { "Unsupported credential storage" }
+        if (parts.firstOrNull() == "1") {
+            blobs.write(null)
+            return null
+        }
+        require(parts.size == 3 && parts[0] in setOf("2", "3")) { "Unsupported credential storage" }
         val iv = Base64.getDecoder().decode(parts[1])
         require(iv.size == 12) { "Invalid credential storage" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
-        cipher.updateAAD(AAD)
+        cipher.updateAAD(if (parts[0] == "2") LEGACY_AAD else AAD)
         return String(cipher.doFinal(Base64.getDecoder().decode(parts[2])), Charsets.UTF_8)
     }
 
@@ -56,14 +66,15 @@ internal class EncryptedSessionStore(
         cipher.updateAAD(AAD)
         val ciphertext = cipher.doFinal(session.toByteArray(Charsets.UTF_8))
         val encoder = Base64.getEncoder()
-        blobs.write("1.${encoder.encodeToString(cipher.iv)}.${encoder.encodeToString(ciphertext)}")
+        blobs.write("3.${encoder.encodeToString(cipher.iv)}.${encoder.encodeToString(ciphertext)}")
     }
 
     override fun clear() = blobs.write(null)
 
     companion object {
-        private val AAD = "io.ericlee.niconeko.user_session.v1".toByteArray(Charsets.UTF_8)
-        private const val KEY_ALIAS = "niconeko_account_session_v1"
+        private val LEGACY_AAD = "io.ericlee.niconeko.email_password_session.v2".toByteArray(Charsets.UTF_8)
+        private val AAD = "io.ericlee.niconeko.saved_accounts.v3".toByteArray(Charsets.UTF_8)
+        private const val KEY_ALIAS = "niconeko_email_password_session_v2"
 
         @Synchronized private fun accountKey(): SecretKey {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

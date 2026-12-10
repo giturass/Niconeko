@@ -152,7 +152,7 @@ private fun JsonObject.integer(name: String) = (get(name) as? JsonPrimitive)?.ta
 private fun JsonObject.number(name: String) = (get(name) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
 private fun JsonObject.boolean(name: String) = (get(name) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
 private fun invalidResponse(): Nothing = throw RecommendationsException("推荐服务返回了无法读取的数据，请刷新后重试。")
-private fun loginRequired() = RecommendationsException("登录已失效，请重新导入 Cookie 后重试。", requiresLogin = true)
+private fun loginRequired() = RecommendationsException("登录已失效，请重新登录后重试。", requiresLogin = true)
 private fun serviceError(status: Int): RecommendationsException = when (status) {
     401 -> loginRequired()
     301, 302, 303, 307, 308 -> RecommendationsException("推荐服务发生跳转，请重新登录后重试。", requiresLogin = true)

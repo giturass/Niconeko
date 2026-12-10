@@ -51,12 +51,12 @@ fun LiveBrowseScreen(
     }
     PullToRefreshBox(isRefreshing = state.loading, onRefresh = onRefresh, modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(columns = GridCells.Adaptive(if (settings.compactCards) 150.dp else 300.dp), state = grid,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     NicoSearchField(query, { query = it }, "搜索直播、编号或链接", onSearch,
-                        showSubmitButton = false)
+                        showSubmitButton = false, tonal = true)
                     if (state.query.isNotBlank()) Text("“${state.query}”的正在直播结果",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -70,7 +70,7 @@ fun LiveBrowseScreen(
                         "ENDED" -> "已结束"
                         else -> null
                     }, viewerCount = program.viewerCount,
-                    autoTranslate = settings.autoTranslate, translationModel = translationModel,
+                    compact = settings.compactCards, autoTranslate = settings.autoTranslate, translationModel = translationModel,
                     onOpen = { onOpen(program) })
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
@@ -110,7 +110,7 @@ fun LiveBrowseScreen(
 
 @Composable
 private fun LiveProgramCard(title: String, thumbnailUrl: String, broadcasterName: String,
-    statusLabel: String?, viewerCount: Long?, autoTranslate: Boolean,
+    statusLabel: String?, viewerCount: Long?, compact: Boolean, autoTranslate: Boolean,
     translationModel: TranslationViewModel, onOpen: () -> Unit) {
     val translation by remember(title, translationModel) {
         translationModel.stateFor(title)
@@ -131,15 +131,18 @@ private fun LiveProgramCard(title: String, thumbnailUrl: String, broadcasterName
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (autoTranslate) translation?.translated ?: title else title,
-                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(if (autoTranslate) translation?.translated ?: title else title,
+            style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp))
+        Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (broadcasterName.isNotBlank()) Text(broadcasterName,
                 style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             viewerCount?.takeIf { it >= 0 }?.let { viewers ->
                 Text("${compactCount(viewers)} 观看", style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

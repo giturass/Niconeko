@@ -173,7 +173,7 @@ private fun ActivityCard(activity: FollowActivity, autoTranslate: Boolean, trans
         }
         AsyncImage(video.thumbnailUrl, null, Modifier.fillMaxWidth().aspectRatio(16f / 9f), contentScale = ContentScale.Crop)
         Text(if (autoTranslate) translation?.translated ?: video.title else video.title,
-            Modifier.padding(14.dp), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Modifier.padding(14.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

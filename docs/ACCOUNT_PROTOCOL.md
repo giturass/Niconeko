@@ -1,62 +1,59 @@
-# 账号登录协议与验证范围
+# 官方页面登录与账号会话
 
-记录日期：2026-12-08。
+## 当前流程
 
-## 登录方式
+点击首页头像或“我的”的账号入口，可选择已保存账号或添加账号。添加账号打开独立的登录 Activity，直接加载：
 
-Niconeko 支持导入用户已有的 Niconico `user_session` Cookie。用户先在 [Niconico 官方登录页](https://account.nicovideo.jp/login?site=niconico) 完成登录，再导入该 Cookie 的值，或者包含它的单行 `Cookie` 请求头。应用仅提取 `user_session`，不保留同一请求头里的其他 Cookie。
+```text
+https://account.nicovideo.jp/login?site=niconico
+```
 
-这不是邮箱密码登录或 OAuth 登录。当前没有实现自动读取系统浏览器 Cookie、浏览器登录结果自动回传、扫码登录，也没有假设或构造第三方 OAuth 接口。打开官方登录页不会自动完成应用内登录。此方式需要用户能取得自己的 Cookie；不要将它发给他人。
+邮箱、密码、人机验证与账号二次验证均由真实官方页面处理。应用不构造登录 HTML、不注入 JavaScript、不读取账号表单，也不调用自建密码 / 验证码协议。原生外壳只保留“登录”、关闭、必要加载与中文错误 / 重试，不增加教程或迁移说明。
 
-登录验证与播放均使用原生网络请求。Cookie 导入不会将原生播放器替换成 WebView 或网页播放器。
+2026-12-10 公开只读请求确认官方入口 HTTP 303 到同域 `/spa/login/index.html?redirect_uri=https://www.nicovideo.jp/`，SPA 与官方网站首页 HTTP 200。主页面导航只允许 HTTPS / 443 / 无 URL 用户信息的 `account.nicovideo.jp`、`www.nicovideo.jp` 和 `api.id.nicovideo.jp`。官网的邮箱密码与重置密码路径可以继续；外部社交 OAuth 未接入。
 
-登录与更新 Cookie 共用精简弹窗，仅保留 Session Cookie 输入框、“取消”和“验证并登录”。输入以密码样式显示，验证中禁用输入与重复提交，按钮显示“正在验证…”，失败在输入框下显示真实中文错误；取消会终止当前验证并清空输入，验证成功后自动关闭。登录教程与凭据说明保留在文档，弹窗不提供浏览器入口。
+官方页面自行管理其 CSP、脚本、Cloudflare 和 CDN 资源，子资源正常加载 HTTPS 与内部 about / blob / data 文档；应用禁止文件 / content 访问、明文网络和任意外部主页面导航，不再用自建验证码域白名单干预官网。使用系统默认 WebView User-Agent、Cookie 与 DOM 存储，第三方 Cookie 在此登录 WebView 开启。证书错误始终取消连接，不进行 TLS 绕过。播放器继续使用独立的 Media3 原生实现。
 
-## 真实验证接口
+## 会话自动交接与验证
 
-使用只读接口：
+每次登录先等待 CookieManager 异步清空本应用登录 WebView 的旧 Cookie，确认清空成功后才加载官网，避免切换账号时误认旧会话。页面返回可信官方地址并实际产生适用于 `https://www.nicovideo.jp/` 的唯一 `user_session` 后，应用仅提取该原始值；其他 Cookie 不传给账号模型。
+
+交接使用只存在于内存的一次性槽，绑定不含凭据的 attemptId。旧页面、重复回调或取消不能读写后续尝试。Activity 结果只包含编号，不包含 Cookie、密码、验证令牌或网页 URL；凭据不进入 Intent、Bundle、saved instance state 或日志。根页面从启动到收到对应结果期间禁止重复打开登录 Activity。
+
+取得会话后调用现有只读官方接口：
 
 ```text
 GET https://account.nicovideo.jp/api/public/v2/user.json
 ```
 
-请求带入用户提交的 `user_session`，并使用 `Accept: application/json`、`X-Frontend-Id: 6`、`X-Frontend-Version: 0` 以及 Niconico 的 Origin/Referer。验证请求不跟随重定向，避免将手工设置的 Cookie 转发给其他地址。
+请求使用固定 `user_session`、`Accept: application/json`、`X-Frontend-Id: 6`、`X-Frontend-Version: 0` 和官方 Origin / Referer；不跟随重定向，不允许响应 Cookie 更换当前已验证身份。模型只包含正整数 `userId`、非空昵称、HTTPS 头像及 `hasPremiumOrStrongerRights`。只有资料验证成功且安全持久化成功，才切换当前账号并更新 `revision`。页面上有 Cookie 不等同于应用验证成功，会员标记也不代替具体视频权限。
 
-实现依据为现有客户端源码中的 [account-public.ts](https://github.com/kongyo2/niconicojs/blob/main/src/account-public.ts) 和 [auth.ts](https://github.com/kongyo2/niconicojs/blob/main/src/auth.ts)。该接口属于网站使用的账号接口，不把它描述成已获官方承诺长期兼容的第三方授权 API。
+## 生命周期与清理
 
-解析成功响应的下列原始字段；联系人、邮箱、生日等账号资料不进入应用账号模型：
+- 使用正常 Activity Context 创建 WebView，窗口设置 FLAG_SECURE，禁止 WebView 保存 / 恢复状态，Console 内容不写入应用日志。
+- 用户去邮箱或验证器时只暂停 WebView，保留内存中的官方验证页面；返回后恢复。横竖屏与屏幕尺寸变化由同一 Activity 处理。
+- 成功或取消时先停止并销毁网页，再异步清空登录 Cookie，清理完成后才返回。清理失败取消候选会话并提供重试；旧尝试不能清除新尝试的数据。突然进程结束时，下一次登录仍先清旧网页 Cookie。
+- 登录、资料验证、会话恢复中的取消和退出均使旧操作版本失效。迟到结果不激活账号；登录另一账号失败保留当前有效账号。
+- 启动应用的游客流程不需要初始化 WebView。网页版 Cookie 容器不供播放器使用；播放仍使用独立临时 CookieJar，HLS 主列表、子列表、分片与密钥共享它。
 
-| 原始字段 | 应用用途 |
-| --- | --- |
-| `data.userId` | 账号编号，要求是正整数形式 |
-| `data.nickname` | 昵称，要求非空 |
-| `data.icons.urls["150x150"]` | 头像，缺失时尝试 `50x50`，只接受 HTTPS 地址 |
-| `data.hasPremiumOrStrongerRights` | 服务端返回的会员标记 |
+## 本机凭据
 
-只有验证成功且本地安全保存成功，导入操作才切换当前账号。不会因为 Cookie 字符串格式正确就显示“登录成功”，也不会通过 Cookie 文本猜测昵称或会员状态。会员标记不代表所有视频均可播放，播放权限仍由视频接口决定。
+旧手工 Cookie 导入入口及请求头输入彻底删除，旧 `niconeko_account/encrypted_session` 直接丢弃，不迁移。新字段 `email_password_session` 保存版本 3 AES/GCM 密文，账号 UID、昵称、头像、会话与当前选择在同一密文中原子保存；UI 的 `savedAccounts` 只包含元信息。沿用官方登录版本 2 的 Keystore key，并使用独立版本 3 AAD；已有版本 2 官方会话重新验证成功后升级，旧导入版本 1 仍丢弃。
 
-## 本地凭据与状态处理
+启动时重新验证当前选择，未验证的凭据不供其他账号请求使用。按 UID 去重更新会话，多次登录同一账号更新该账号凭据。选择已保存账号先以其固定 Cookie 验证官方资料，返回 UID 必须与保存项一致；验证和持久化成功后才切换当前身份并更新 `revision`，通知推荐、动态、收藏、历史、关注与统计丢弃旧账号状态。验证失败、取消和写盘失败保持当前账号；关闭正在切换的账号面板取消验证。
 
-- Cookie 使用 Android Keystore 生成的 AES 密钥进行 GCM 认证加密，随机 IV 与密文写入应用私有存储；凭据不写入日志，应用已禁止系统备份。
-- 共享账号 CookieJar 仅向 HTTPS `nicovideo.jp` 及其子域提供凭据，不向翻译服务或相似名称的其他域发送。
-- 启动时重新读取并验证加密凭据。尚未验证的凭据不会用于其他账号请求；网络失败时保留密文，提供重试，而不是将它误判为失效。
-- 已验证账号在普通网络错误、HTTP 5xx 或无法识别的 HTML 403 后保持当前登录状态。HTTP 401 或明确的会话失效错误才清除失效会话。
-- 导入另一个账号失败，不覆盖原有的有效账号。账号变化通过不含凭据的 `revision` 通知页面清除旧账号内容。
-- 取消验证会使当前操作的版本失效并取消网络请求，清除加载状态，保留原账号；提交凭据前还检查协程是否有效。旧请求不能在后续请求或退出登录后重新激活账号。
-- “退出登录”仅删除本应用保存的凭据并取消待处理验证，不调用远程注销接口，不注销用户原来登录的浏览器。
-- 播放器使用每次播放独立的临时 CookieJar；HLS 主列表、子列表、分片与密钥共享该临时容器。账号验证容器不替代 HLS 授权 Cookie 容器。
+普通网络 / 服务错误保留有效登录与密文；启动恢复或刷新中明确当前会话失效、返回身份错配时只移除当前保存项，保留其他账号。退出只删除当前账号会话，剩余账号可在游客状态直接选择；写盘失败保留当前身份并显示错误，不调用远程注销或注销系统浏览器。
 
-## 实际验证与限制
+## 验证范围
 
-2026-12-08 对上述真实接口进行请求，未使用任何有效账号凭据：
+公开入口、SPA 与首页的只读 HTTP 行为已确认，没有有效账号成功登录或 Cookie 属性的实测。自动测试覆盖导航范围、Cookie 唯一提取、一次性交接、取消 / 迟到隔离、账号验证、旧账号保护和加密存储。构建与静态检查结果见 [验证记录](VALIDATION.md)。
 
-| 请求条件 | 实际结果 |
-| --- | --- |
-| 不携带 Cookie | HTTP 400，`BAD_REQUEST`，`session id is required.` |
-| 携带明确无效的测试会话 | HTTP 401，`NEED_LOGIN`，`Login is required.` |
+本轮没有有效账号，尚未验收最终 APK 的官网页面加载、人机验证、邮箱 / 验证器流程、账号成功登录与登录后播放。之前独立 app_process 受正常 Activity / Settings provider 限制，不能用其失败认定应用 WebView 不可用；本次已改用正常 Activity，但仍需要设备中的最终 APK 验收。
 
-这证明了接口存在及其未授权行为，不等同于成功登录实测。成功账号资料解析依据上述公开实现，单元测试使用标注为测试数据的响应验证解析与状态边界。
+## 粉丝与已关注数量
 
-相关单元测试覆盖：成功验证后保存、重启重新验证、无效导入不替换原账号、网络错误与过期区分、拒绝重定向、Cookie 域与协议限制、本机退出、取消账号切换、AES/GCM 密文恢复、篡改与更换密钥后的拒绝。最新构建与测试执行结果以 [VALIDATION.md](VALIDATION.md) 为准。
+使用真实公开资料接口 `GET https://nvapi.nicovideo.jp/v1/users/{userId}`。校验 `data.user.id` 与当前已验证账号一致，粉丝数读取 `data.user.followerCount`，已关注数读取 `data.user.followeeCount`。只接受非负整数；缺失或无效值保持未知，不显示为零。请求不带账号 Cookie、不跟随重定向，取消时关闭请求。
 
-本次没有有效账号 Cookie，因此真实账号成功登录、登录后动态、账号权限视频播放尚需使用用户自己的账号验收。Android Keystore 的真机持久化、进程重启恢复与系统生命周期行为也不能用 JVM 加密单元测试替代。
+数量请求独立于登录验证；加载失败不使账号失效、不阻断登录与播放。账号切换后必须丢弃旧账号数量响应。这两个字段是官方返回的统计，不构造关注关系或粉丝列表。
+
+2026-12-10 无凭据实测公开账号 `1`：接口 HTTP 200，响应含 `followerCount: 1571`、`followeeCount: 0`；公开账号 `4` 同样 HTTP 200，返回 `followerCount: 11213`、`followeeCount: 90`，确认字段名称以及零/非零两种关注数。此为公开账号数量接口成功，不能等同于真实登录、多账号切换或最终 APK 界面验收。新增单测覆盖真实字段/零值、缺失/非法计数、账号错配、异常响应、Cookie 隔离、拒绝重定向与取消；执行结果由最终构建记录确认。
