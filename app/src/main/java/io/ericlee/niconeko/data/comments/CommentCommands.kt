@@ -26,7 +26,7 @@ val COMMENT_FONT_COMMANDS = setOf("defont", "mincho", "gothic")
 fun parseCommentCommands(input: String): List<String> {
     if (input.length > MAX_COMMAND_INPUT_LENGTH) throw CommentCommandException("弹幕命令最多可输入 $MAX_COMMAND_INPUT_LENGTH 个字符。")
     if (input.isBlank()) return emptyList()
-    return validateCommentCommands(input.trim().split(Regex("\\s+")))
+    return validateCommentCommands(input.trim().split(WHITESPACE_REGEX))
 }
 
 fun validateCommentCommands(commands: List<String>): List<String> {
@@ -48,25 +48,61 @@ fun validateCommentCommands(commands: List<String>): List<String> {
 
 /** ARGB value; received premium hexadecimal colors are rendered without changing the comment. */
 fun commentCommandColor(commands: List<String>): Int {
-    val rgb = commands.firstNotNullOfOrNull { command ->
-        COMMENT_COLOR_COMMANDS[command.lowercase(Locale.ROOT)] ?: command.takeIf { HEX_COLOR.matches(it) }?.drop(1)?.toIntOrNull(16)
-    } ?: 0xFFFFFF
-    return 0xFF000000.toInt() or rgb
+    if (commands.isEmpty()) return 0xFFFFFFFF.toInt()
+    for (i in commands.indices) {
+        val command = commands[i]
+        if (command.isEmpty()) continue
+        if (command[0] == '#') {
+            if (command.length == 7 && HEX_COLOR.matches(command)) {
+                val parsed = command.substring(1).toIntOrNull(16)
+                if (parsed != null) return 0xFF000000.toInt() or parsed
+            }
+            continue
+        }
+        val mapped = COMMENT_COLOR_COMMANDS[command] ?: COMMENT_COLOR_COMMANDS[command.lowercase(Locale.ROOT)]
+        if (mapped != null) return 0xFF000000.toInt() or mapped
+    }
+    return 0xFFFFFFFF.toInt()
 }
 
 /** Client typography scales relative to medium 24px: big 39px and small 15px. */
-fun commentCommandSizeScale(commands: List<String>): Float = when (commands.map { it.lowercase(Locale.ROOT) }.firstOrNull { it in COMMENT_SIZE_COMMANDS }) {
-    "big" -> 39f / 24f
-    "small" -> 15f / 24f
-    else -> 1f
+fun commentCommandSizeScale(commands: List<String>): Float {
+    for (i in commands.indices) {
+        val command = commands[i]
+        when {
+            command.equals("big", ignoreCase = true) -> return 39f / 24f
+            command.equals("small", ignoreCase = true) -> return 15f / 24f
+            command.equals("medium", ignoreCase = true) -> return 1f
+        }
+    }
+    return 1f
 }
 
-fun commentCommandPosition(commands: List<String>): String =
-    commands.map { it.lowercase(Locale.ROOT) }.firstOrNull { it in COMMENT_POSITION_COMMANDS } ?: "naka"
+fun commentCommandPosition(commands: List<String>): String {
+    for (i in commands.indices) {
+        val command = commands[i]
+        when {
+            command.equals("ue", ignoreCase = true) -> return "ue"
+            command.equals("shita", ignoreCase = true) -> return "shita"
+            command.equals("naka", ignoreCase = true) -> return "naka"
+        }
+    }
+    return "naka"
+}
 
-fun commentCommandFont(commands: List<String>): String =
-    commands.map { it.lowercase(Locale.ROOT) }.firstOrNull { it in COMMENT_FONT_COMMANDS } ?: "defont"
+fun commentCommandFont(commands: List<String>): String {
+    for (i in commands.indices) {
+        val command = commands[i]
+        when {
+            command.equals("mincho", ignoreCase = true) -> return "mincho"
+            command.equals("gothic", ignoreCase = true) -> return "gothic"
+            command.equals("defont", ignoreCase = true) -> return "defont"
+        }
+    }
+    return "defont"
+}
 
 private const val MAX_COMMAND_INPUT_LENGTH = 256
 private const val MAX_COMMENT_COMMANDS = 16
 private val HEX_COLOR = Regex("#[0-9A-Fa-f]{6}")
+private val WHITESPACE_REGEX = Regex("\\s+")

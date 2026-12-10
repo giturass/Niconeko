@@ -26,15 +26,16 @@ import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.community.*
 import io.ericlee.niconeko.ui.components.*
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 internal fun OfficialGenreChip(label: String, selected: Boolean, autoTranslate: Boolean,
     translationModel: TranslationViewModel, onClick: () -> Unit, showLanguageAction: Boolean = true) {
-    val translation by remember(label, translationModel) {
-        translationModel.stateFor(label)
-    }.collectAsStateWithLifecycle()
+    val translation = if (autoTranslate) {
+        remember(label, translationModel) {
+            translationModel.stateFor(label)
+        }.collectAsStateWithLifecycle().value
+    } else null
     var original by rememberSaveable(label) { mutableStateOf(false) }
     LaunchedEffect(label, autoTranslate) { if (autoTranslate) translationModel.translate(label) }
     Column {
@@ -85,10 +86,10 @@ internal fun RankingScreen(model: NicoViewModel, settings: AppSettings, translat
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(RankingTerm.entries) { term -> FilterChip(state.term == term, { model.selectRankingTerm(term) }, label = { Text(term.label) }) }
+                    items(RankingTerm.entries, key = { it.name }, contentType = { "ranking_term" }) { term -> FilterChip(state.term == term, { model.selectRankingTerm(term) }, label = { Text(term.label) }) }
                 }
             }
-            items(state.videos, key = { it.id }) { video ->
+            items(state.videos, key = { it.id }, contentType = { "video_card" }) { video ->
                 TranslatedVideoCard(video, video.id in savedIds, video.id in queuedIds, settings.compactCards,
                     settings.autoTranslate, translationModel, { onOpen(video) }, { model.toggleFavorite(video) }, { model.toggleWatchLater(video) })
             }
@@ -121,7 +122,7 @@ internal fun ActivityScreen(model: NicoViewModel, settings: AppSettings, transla
                     Button(onClick = onLogin) { Text("登录 Niconico") }
                 }
             } else {
-                items(state.activities, key = { it.id }) { activity ->
+                items(state.activities, key = { it.id }, contentType = { "activity_card" }) { activity ->
                     ActivityCard(activity, settings.autoTranslate, translationModel, activity.video.id in savedIds,
                         activity.video.id in queuedIds, { onOpen(activity.video) },
                         { model.toggleFavorite(activity.video) }, { model.toggleWatchLater(activity.video) }, onOpenCreator)
@@ -141,13 +142,7 @@ private fun ActivityCard(activity: FollowActivity, autoTranslate: Boolean, trans
     onOpenCreator: (Creator) -> Unit) {
     val video = activity.video
     val actor = activity.actor?.takeIf { it.isValid }
-    val translation by remember(video.title, translationModel) {
-        translationModel.stateFor(video.title)
-    }.collectAsStateWithLifecycle()
     var menu by remember(activity.id) { mutableStateOf(false) }
-    LaunchedEffect(video.title, autoTranslate) {
-        if (autoTranslate) { delay(500); translationModel.translate(video.title) }
-    }
     Card(onClick = onOpen, shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
@@ -172,8 +167,15 @@ private fun ActivityCard(activity: FollowActivity, autoTranslate: Boolean, trans
             }
         }
         AsyncImage(video.thumbnailUrl, null, Modifier.fillMaxWidth().aspectRatio(16f / 9f), contentScale = ContentScale.Crop)
-        Text(if (autoTranslate) translation?.translated ?: video.title else video.title,
-            Modifier.padding(14.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        TranslatedTitleText(
+            source = video.title,
+            autoTranslate = autoTranslate,
+            translationModel = translationModel,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            minLines = 1,
+            modifier = Modifier.padding(14.dp),
+        )
     }
 }
 

@@ -10,6 +10,8 @@ import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import io.ericlee.niconeko.ui.creator.creatorName
 import io.ericlee.niconeko.ui.creator.rememberCreator
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,30 +34,70 @@ private fun duration(seconds: Int): String = if (seconds >= 3600) {
     String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds % 3600 / 60, seconds % 60)
 } else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 
+/** Isolates translation flow collection to just the Text node, skipping loading-only recompositions. */
+@Composable
+fun TranslatedTitleText(
+    source: String,
+    autoTranslate: Boolean,
+    translationModel: TranslationViewModel,
+    style: androidx.compose.ui.text.TextStyle,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    maxLines: Int = 2,
+    minLines: Int = 1,
+    delayMillis: Long = 500L,
+) {
+    val translated = if (autoTranslate) {
+        val initial = remember(source, translationModel) { translationModel.peekCached(source) }
+        val text by remember(source, translationModel) {
+            translationModel.stateFor(source).map { it?.translated }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = initial)
+        LaunchedEffect(source, translationModel) {
+            if (text == null) {
+                if (delayMillis > 0L) delay(delayMillis) // Flinging past a card should not enqueue work.
+                translationModel.translate(source)
+            }
+        }
+        text
+    } else null
+    Text(
+        text = translated ?: source,
+        style = style,
+        fontWeight = fontWeight,
+        maxLines = maxLines,
+        minLines = minLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
 @Composable
 fun TranslatedVideoCard(
     video: Video, saved: Boolean, queued: Boolean, compact: Boolean, autoTranslate: Boolean,
     translationModel: TranslationViewModel, onOpen: () -> Unit, onSave: () -> Unit, onQueue: () -> Unit,
 ) {
-    val translated by remember(video.title, translationModel) {
-        translationModel.stateFor(video.title)
-    }.collectAsStateWithLifecycle()
     val creator = rememberCreator(video, waitMillis = 350)
-    LaunchedEffect(video.title, autoTranslate) {
-        if (autoTranslate) {
-            delay(500) // Flinging past a card should not enqueue work.
-            translationModel.translate(video.title)
-        }
-    }
     VideoCard(video, saved, onOpen, onSave, queued, onQueue, compact,
-        title = if (autoTranslate) translated?.translated ?: video.title else video.title,
         authorName = video.creatorName(creator.creator).ifBlank {
             when {
                 creator.loading -> "UP 主加载中…"
                 creator.error != null -> "UP 主信息加载失败"
                 else -> "暂无 UP 主信息"
             }
-        }, onRetryCreator = creator.retry.takeIf { creator.error != null })
+        },
+        onRetryCreator = creator.retry.takeIf { creator.error != null },
+        titleContent = { style, mod ->
+            TranslatedTitleText(
+                source = video.title,
+                autoTranslate = autoTranslate,
+                translationModel = translationModel,
+                style = style,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                minLines = 2,
+                modifier = mod,
+            )
+        })
 }
 
 @Composable
@@ -65,15 +107,21 @@ fun VideoCard(
     title: String = video.title,
     authorName: String = video.creatorName(),
     onRetryCreator: (() -> Unit)? = null,
+    titleContent: (@Composable (androidx.compose.ui.text.TextStyle, Modifier) -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
+    val durationText = remember(video.durationSeconds) { duration(video.durationSeconds) }
+    val statsText = remember(video.countsKnown, video.viewCount, video.commentCount) {
+        if (video.countsKnown) "${compactCount(video.viewCount)} 播放 · ${compactCount(video.commentCount)} 弹幕" else ""
+    }
+    val publishedDate = remember(video.publishedAt) { video.publishedAt.take(10) }
     Card(onClick = onOpen, shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp))) {
             VideoThumbnail(video.thumbnailUrl, Modifier.fillMaxSize())
             Surface(color = Color(0xCC17131D), contentColor = Color.White, shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp)) {
-                Text(duration(video.durationSeconds), style = MaterialTheme.typography.labelSmall,
+                Text(durationText, style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp))
             }
             if (queued) Surface(color = MaterialTheme.colorScheme.primaryContainer,
@@ -82,18 +130,23 @@ fun VideoCard(
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
             }
         }
-        Text(title, style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp))
+        val titleStyle = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium
+        val titleModifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp)
+        if (titleContent != null) {
+            titleContent(titleStyle, titleModifier)
+        } else {
+            Text(title, style = titleStyle, fontWeight = FontWeight.SemiBold, maxLines = 2, minLines = 2,
+                overflow = TextOverflow.Ellipsis, modifier = titleModifier)
+        }
         Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (authorName.isNotBlank()) Text(authorName,
                     style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (video.countsKnown) Text("${compactCount(video.viewCount)} 播放 · ${compactCount(video.commentCount)} 弹幕",
+                if (statsText.isNotEmpty()) Text(statsText,
                     style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (video.publishedAt.isNotBlank()) Text(video.publishedAt.take(10), style = MaterialTheme.typography.labelSmall,
+                if (publishedDate.isNotEmpty()) Text(publishedDate, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Box {

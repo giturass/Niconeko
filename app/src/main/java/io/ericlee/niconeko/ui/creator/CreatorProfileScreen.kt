@@ -101,7 +101,7 @@ fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationMod
                             fontWeight = FontWeight.SemiBold)
                     }
                 }
-                items(state.videos, key = { it.id }) { video ->
+                items(state.videos, key = { it.id }, contentType = { "video_card" }) { video ->
                     TranslatedVideoCard(video, video.id in savedIds, video.id in queuedIds, settings.compactCards,
                         settings.autoTranslate, translationModel, { onOpen(video) }, { onSave(video) }, { onQueue(video) })
                 }

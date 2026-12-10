@@ -66,6 +66,8 @@ internal fun PlayerSurface(
     interaction: PlayerInteractionController,
     progress: PlayerProgressState,
     playing: Boolean,
+    playRequested: Boolean,
+    videoSize: VideoSize,
     buffering: Boolean,
     error: String?,
     comments: List<DanmakuComment>,
@@ -97,7 +99,7 @@ internal fun PlayerSurface(
     onCancelComment: () -> Unit,
     commentPositionProvider: (() -> Long)? = null,
     translateCommentText: ((String) -> String?)? = null,
-    translationRevision: Long = 0L,
+    translationRevisionProvider: () -> Long = { 0L },
     onRequestCommentTranslation: ((String) -> Unit)? = null,
     onToggleTranslateOutgoingToJapanese: (() -> Unit)? = null,
 ) {
@@ -110,8 +112,6 @@ internal fun PlayerSurface(
     var dragging by remember { mutableStateOf(false) }
 
     var gestureHint by remember { mutableStateOf<String?>(null) }
-    var playRequested by remember(player) { mutableStateOf(player.playWhenReady && player.playbackState != Player.STATE_ENDED) }
-    var videoSize by remember(player) { mutableStateOf(player.videoSize) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val screenDensity = LocalDensity.current.density
     val currentFullscreen by rememberUpdatedState(fullscreen)
@@ -142,19 +142,6 @@ internal fun PlayerSurface(
         }
     }
     LaunchedEffect(speed) { interaction.updateBaseSpeed(speed) }
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onVideoSizeChanged(size: VideoSize) { videoSize = size }
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                playRequested = playWhenReady && player.playbackState != Player.STATE_ENDED
-            }
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                playRequested = player.playWhenReady && playbackState != Player.STATE_ENDED
-            }
-        }
-        player.addListener(listener)
-        onDispose { if (!player.isReleased) player.removeListener(listener) }
-    }
     DisposableEffect(interaction, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
@@ -219,7 +206,7 @@ internal fun PlayerSurface(
             positionProvider = commentPositionProvider ?: { if (player.isReleased) progress.position else player.currentPosition },
             pausedPositionProvider = { progress.position },
             translateText = translateCommentText,
-            translationRevision = translationRevision,
+            translationRevisionProvider = translationRevisionProvider,
             onRequestTranslation = onRequestCommentTranslation,
         )
         if (!inPictureInPicture && !minimized) Box(Modifier.fillMaxSize()

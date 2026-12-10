@@ -341,9 +341,11 @@ private fun TranslatedTagChip(
     translationModel: TranslationViewModel,
     onTagClick: (String) -> Unit,
 ) {
-    val state by remember(tag, translationModel) {
-        translationModel.stateFor(tag)
-    }.collectAsStateWithLifecycle()
+    val state = if (showChinese) {
+        remember(tag, translationModel) {
+            translationModel.stateFor(tag)
+        }.collectAsStateWithLifecycle().value
+    } else null
     SuggestionChip(onClick = { onTagClick(tag) }, label = {
         Text(if (showChinese) state?.translated ?: tag else tag, maxLines = 1, overflow = TextOverflow.Ellipsis)
     })

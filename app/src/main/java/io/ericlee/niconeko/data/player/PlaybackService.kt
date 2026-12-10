@@ -22,9 +22,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import androidx.media3.session.MediaSession
@@ -263,15 +263,20 @@ internal class PlaybackSession(
         .setBufferDurationsMs(
             if (isLive) 6_000 else 15_000,
             if (isLive) 20_000 else 50_000,
-            1_500,
-            3_000,
+            if (isLive) 1_200 else 1_000,
+            if (isLive) 2_500 else 2_000,
         )
         .setBackBuffer(if (isLive) 0 else 15_000, !isLive)
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
-    val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext)
+    private val renderersFactory = DefaultRenderersFactory(context.applicationContext)
+        .setEnableDecoderFallback(true)
+    val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext, renderersFactory)
         .setLoadControl(loadControl)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(mediaDataSourceFactory(repository.client)))
+        .setMediaSourceFactory(
+            HlsMediaSource.Factory(mediaDataSourceFactory(repository.client))
+                .setAllowChunklessPreparation(true),
+        )
         .setSeekBackIncrementMs(10_000)
         .setSeekForwardIncrementMs(10_000)
         .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -388,6 +393,7 @@ internal class PlaybackSession(
         installedLiveUrl = source.url
         // A fresh source factory owns the current seat's client and its shared HLS cookie jar.
         val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(live.client))
+            .setAllowChunklessPreparation(true)
             .setPlaylistParserFactory(LiveHlsPlaylistParserFactory())
             .createMediaSource(mediaItem(playbackSource))
         player.setMediaSource(mediaSource)

@@ -13,7 +13,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.live.LiveFeedState
 import io.ericlee.niconeko.data.live.LiveProgram
@@ -21,10 +20,10 @@ import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.NicoSearchField
+import io.ericlee.niconeko.ui.components.TranslatedTitleText
 import io.ericlee.niconeko.ui.components.VideoThumbnail
 import io.ericlee.niconeko.ui.components.compactCount
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,7 +60,7 @@ fun LiveBrowseScreen(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(state.programs, key = { it.id }) { program ->
+            items(state.programs, key = { it.id }, contentType = { "live_card" }) { program ->
                 LiveProgramCard(title = program.title, thumbnailUrl = program.thumbnailUrl,
                     broadcasterName = program.providerName,
                     statusLabel = when (program.status) {
@@ -112,12 +111,6 @@ fun LiveBrowseScreen(
 private fun LiveProgramCard(title: String, thumbnailUrl: String, broadcasterName: String,
     statusLabel: String?, viewerCount: Long?, compact: Boolean, autoTranslate: Boolean,
     translationModel: TranslationViewModel, onOpen: () -> Unit) {
-    val translation by remember(title, translationModel) {
-        translationModel.stateFor(title)
-    }.collectAsStateWithLifecycle()
-    LaunchedEffect(title, autoTranslate) {
-        if (autoTranslate) { delay(350); translationModel.translate(title) }
-    }
     Card(onClick = onOpen, shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp))) {
@@ -131,10 +124,17 @@ private fun LiveProgramCard(title: String, thumbnailUrl: String, broadcasterName
                 }
             }
         }
-        Text(if (autoTranslate) translation?.translated ?: title else title,
+        TranslatedTitleText(
+            source = title,
+            autoTranslate = autoTranslate,
+            translationModel = translationModel,
             style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp))
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            minLines = 2,
+            delayMillis = 350L,
+            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp),
+        )
         Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (broadcasterName.isNotBlank()) Text(broadcasterName,

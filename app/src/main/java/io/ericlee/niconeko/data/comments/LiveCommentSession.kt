@@ -205,7 +205,25 @@ class LiveCommentSession internal constructor(
                         for (attempt in 0..3) {
                             val failureRevision = synchronized(lock) { segmentFailureRevision }
                             try {
-                                requestFrames(segment) { frame -> decodeLiveComment(frame)?.let { receive(it, generation) } }
+                                val batch = ArrayList<DanmakuComment>(32)
+                                var lastFlushNanos = System.nanoTime()
+                                try {
+                                    requestFrames(segment) { frame ->
+                                        val decoded = decodeLiveComment(frame) ?: return@requestFrames
+                                        batch.add(decoded)
+                                        val now = System.nanoTime()
+                                        if (batch.size >= 32 || now - lastFlushNanos >= 80_000_000L) {
+                                            receiveBatch(batch, generation)
+                                            batch.clear()
+                                            lastFlushNanos = now
+                                        }
+                                    }
+                                } finally {
+                                    if (batch.isNotEmpty()) {
+                                        receiveBatch(batch, generation)
+                                        batch.clear()
+                                    }
+                                }
                                 segmentSucceeded(generation, failureRevision)
                                 completed = true
                                 break
@@ -279,12 +297,28 @@ class LiveCommentSession internal constructor(
         }
     }
 
-    private fun receive(comment: DanmakuComment, generation: Long) = synchronized(lock) {
-        if (closed || readGeneration != generation || received.containsKey(comment.id)) return@synchronized
-        received[comment.id] = comment
+    private fun receiveBatch(batch: List<DanmakuComment>, generation: Long) = synchronized(lock) {
+        if (closed || readGeneration != generation || batch.isEmpty()) return@synchronized
+        var added = false
+        for (i in batch.indices) {
+            val comment = batch[i]
+            if (!received.containsKey(comment.id)) {
+                received[comment.id] = comment
+                added = true
+            }
+        }
+        if (!added) return@synchronized
         while (received.size > 2000) received.remove(received.keys.first())
-        mutableState.value = mutableState.value.copy(comments = received.values.sortedBy { it.positionMs },
-            loading = false)
+        val snapshot = ArrayList<DanmakuComment>(received.size)
+        var sorted = true
+        var previousPos = Long.MIN_VALUE
+        for (item in received.values) {
+            if (item.positionMs < previousPos) sorted = false
+            previousPos = item.positionMs
+            snapshot.add(item)
+        }
+        if (!sorted) snapshot.sortBy { it.positionMs }
+        mutableState.value = mutableState.value.copy(comments = snapshot, loading = false)
     }
 
     private fun failReading(message: String, requiresLogin: Boolean = false, generation: Long? = null) = synchronized(lock) {

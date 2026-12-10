@@ -196,6 +196,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     val progress = remember(session, videoId) { PlayerProgressState(resumePosition) }
     var videoGeometry by remember { mutableStateOf(session.player.videoSize) }
     var playing by remember { mutableStateOf(session.player.isPlaying) }
+    var playRequested by remember(session) { mutableStateOf(session.player.playWhenReady && session.player.playbackState != Player.STATE_ENDED) }
     var buffering by remember { mutableStateOf(session.player.playbackState == Player.STATE_BUFFERING || session.player.mediaItemCount == 0) }
     var videoBounds by remember { mutableStateOf<Rect?>(null) }
     var requestPictureInPicture by remember { mutableStateOf(false) }
@@ -260,7 +261,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         }, translateToJapanese = translationModel?.let { model -> { text -> model.translateToJapanese(text) } })
     }
     val sendState by sender.state.collectAsState()
-    val translationRevision = translationModel?.revision?.collectAsState()?.value ?: 0L
+    val translationRevisionState = translationModel?.revision?.collectAsState()
     fun cancelFullscreenComment() {
         sender.cancel()
         challengeController.cancel()
@@ -367,10 +368,10 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         commentBridge.actions = actions
         onDispose { if (commentBridge.actions === actions) commentBridge.actions = null }
     }
-    SideEffect {
-        commentBridge.state = PlayerCommentsState(displayedComments,
-            if (source == null) error == null else if (isLive) liveComments.loading else commentsLoading,
-            displayedCommentError ?: error?.takeIf { source == null })
+    val nextCommentsLoading = if (source == null) error == null else if (isLive) liveComments.loading else commentsLoading
+    val nextCommentError = displayedCommentError ?: error?.takeIf { source == null }
+    LaunchedEffect(commentBridge, displayedComments, nextCommentsLoading, nextCommentError) {
+        commentBridge.state = PlayerCommentsState(displayedComments, nextCommentsLoading, nextCommentError)
     }
 
     fun savePosition() { session.savePosition() }
@@ -393,10 +394,12 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                 playing = isPlaying
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                playRequested = playWhenReady && player.playbackState != Player.STATE_ENDED
                 if (!isLive) commentPlayback?.onPlayWhenReadyChanged(playWhenReady)
             }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
+                playRequested = player.playWhenReady && state != Player.STATE_ENDED
                 if (!isLive) {
                     progress.duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
                     progress.position = player.currentPosition.coerceAtLeast(0)
@@ -453,7 +456,8 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(player, progress, isLive, playing, buffering) {
+    LaunchedEffect(player, progress, isLive, playing, buffering, minimized, inPictureInPicture) {
+        val pollIntervalMs = if (minimized || inPictureInPicture) 350L else 150L
         while (!player.isReleased) {
             if (isLive) progress.position = liveMediaPosition()
             else {
@@ -462,7 +466,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                 progress.duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
             }
             if (!playing && !buffering) break
-            delay(100)
+            delay(pollIntervalMs)
         }
     }
     LaunchedEffect(minimized, inPictureInPicture) {
@@ -545,7 +549,8 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
 
     PlayerSurface(
         player = player, playerView = playerView, interaction = interaction,
-        progress = progress, playing = playing, buffering = (buffering || loadState.reconnecting) && error == null,
+        progress = progress, playing = playing, playRequested = playRequested, videoSize = videoGeometry,
+        buffering = (buffering || loadState.reconnecting) && error == null,
         error = error, comments = displayedComments,
         danmaku = danmaku, speed = speed, fullscreen = fullscreen, inPictureInPicture = inPictureInPicture,
         title = videoTitle, fit = fit, window = activity?.window, onRetry = onRetry,
@@ -579,7 +584,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         onCancelComment = ::cancelFullscreenComment,
         commentPositionProvider = if (isLive) ({ if (player.isReleased) progress.position else liveMediaPosition() }) else null,
         translateCommentText = translationModel?.let { it::peekCached },
-        translationRevision = translationRevision,
+        translationRevisionProvider = { translationRevisionState?.value ?: 0L },
         onRequestCommentTranslation = translationModel?.let { model -> { text -> model.translate(text) } },
         onToggleTranslateOutgoingToJapanese = translationModel?.let {
             { onDanmakuChange(danmaku.copy(translateOutgoingToJapanese = !danmaku.translateOutgoingToJapanese)) }

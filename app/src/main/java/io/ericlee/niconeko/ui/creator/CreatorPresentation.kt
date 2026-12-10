@@ -32,18 +32,17 @@ fun rememberCreator(video: Video, waitMillis: Long = 0, enabled: Boolean = true,
     val known = remember(video.id, video.creator, model) {
         video.creator?.takeIf { it.isValid && it.name.isNotBlank() } ?: model.peekCached(video)
     }
-    var result by remember(video.id, video.creator, known) {
-        mutableStateOf(CreatorPresentation(creator = known, loading = known == null, retry = retry))
+    if (known != null) {
+        return remember(known, retry) { CreatorPresentation(creator = known, retry = retry) }
+    }
+    var result by remember(video.id, video.creator) {
+        mutableStateOf(CreatorPresentation(loading = true, retry = retry))
     }
     LaunchedEffect(video.id, video.creator, attempt, enabled) {
         if (!enabled) return@LaunchedEffect
-        if (known != null) {
-            result = CreatorPresentation(creator = known, retry = retry)
-            return@LaunchedEffect
-        }
         result = CreatorPresentation(loading = true, retry = retry)
         try {
-            delay(waitMillis)
+            if (waitMillis > 0) delay(waitMillis)
             result = CreatorPresentation(creator = model.resolve(video), retry = retry)
         } catch (cancelled: CancellationException) {
             throw cancelled

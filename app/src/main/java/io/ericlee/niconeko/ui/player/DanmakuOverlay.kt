@@ -89,15 +89,22 @@ internal fun layoutDanmaku(
 ): List<LaidOutComment> {
     if (comments.isEmpty() || viewportWidth <= 0f || lanes <= 0) return emptyList()
     val densityThreshold = (density * 100).toInt()
-    val filtered = comments.asSequence()
-        .filter { c ->
-            c.body.isNotBlank() && c.body.length <= 160 && c.score >= -10000 &&
-                blockedWords.none { c.body.contains(it, ignoreCase = true) }
-        }
-        .filter { (it.id.hashCode().toLong().and(0x7FFFFFFF) % 100) < densityThreshold }
-        .sortedBy { it.positionMs }
-        .toList()
+    val hasBlockedWords = blockedWords.isNotEmpty()
+    val filtered = ArrayList<DanmakuComment>(comments.size)
+    var isSorted = true
+    var previousPositionMs = Long.MIN_VALUE
+    for (i in comments.indices) {
+        if (i and 255 == 0) checkActive()
+        val c = comments[i]
+        if (c.body.isBlank() || c.body.length > 160 || c.score < -10000) continue
+        if (densityThreshold < 100 && (c.id.hashCode().toLong().and(0x7FFFFFFF) % 100) >= densityThreshold) continue
+        if (hasBlockedWords && blockedWords.any { c.body.contains(it, ignoreCase = true) }) continue
+        if (c.positionMs < previousPositionMs) isSorted = false
+        previousPositionMs = c.positionMs
+        filtered.add(c)
+    }
     if (filtered.isEmpty()) return emptyList()
+    if (!isSorted) filtered.sortBy { it.positionMs }
     val laneEnds = LongArray(lanes) { Long.MIN_VALUE }
     val prior = arrayOfNulls<LaidOutComment>(lanes)
     val topEnds = LongArray(lanes) { Long.MIN_VALUE }
@@ -190,6 +197,12 @@ internal fun selectUpcomingCommentsForTranslation(
     return selected.toList()
 }
 
+private data class CachedDanmakuTranslation(
+    val text: String,
+    val width: Float,
+    val blocked: Boolean,
+)
+
 /** Positions derive from media time: pausing, seeking and speed changes stay synchronized. */
 @Composable
 fun DanmakuOverlay(
@@ -200,23 +213,38 @@ fun DanmakuOverlay(
     positionProvider: () -> Long,
     pausedPositionProvider: () -> Long = positionProvider,
     translateText: ((String) -> String?)? = null,
-    translationRevision: Long = 0L,
+    translationRevisionProvider: () -> Long = { 0L },
     onRequestTranslation: ((String) -> Unit)? = null,
 ) {
     if (!settings.enabled) return
     val density = LocalDensity.current
     val textSize = with(density) { (18.sp * settings.textScale).toPx() }
+    val strokeWidth = (textSize * 0.12f).coerceIn(2f, 4.5f)
     val typefaces = remember {
-        listOf(android.graphics.Typeface.DEFAULT_BOLD,
+        arrayOf(
+            android.graphics.Typeface.DEFAULT_BOLD,
             android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD),
-            android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD))
+            android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD),
+        )
     }
-    val paint = remember {
+    val fillPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setShadowLayer(3f, 1f, 1f, android.graphics.Color.BLACK)
         }
     }
+    val strokePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+    }
+    // Bounded per-frame translation + text width cache to avoid per-frame allocations and measureText calls.
+    val translationCache = remember { HashMap<String, CachedDanmakuTranslation>(64) }
+    var cachedRevision by remember { mutableLongStateOf(Long.MIN_VALUE) }
+    var cachedTextSize by remember { mutableFloatStateOf(-1f) }
+    var cachedBlockedWords by remember { mutableStateOf<Set<String>>(emptySet()) }
     BoxWithConstraints(modifier.clipToBounds()) {
         val width = with(density) { maxWidth.toPx() }
         val height = with(density) { maxHeight.toPx() }
@@ -283,36 +311,87 @@ fun DanmakuOverlay(
         }
         Canvas(Modifier.fillMaxSize()) {
             if (layout.isEmpty()) return@Canvas
-            @Suppress("UNUSED_VARIABLE") val revision = translationRevision
+            val revision = if (settings.translateComments) translationRevisionProvider() else 0L
             val mediaPosition = if (isPlaying) {
                 @Suppress("UNUSED_VARIABLE") val frameTime = frame.longValue
                 positionProvider()
             } else {
                 pausedPositionProvider()
             }
-            val alphaMask = ((settings.opacity.coerceIn(0.1f, 1f) * 255).toInt() and 0xFF) shl 24
+            val alphaInt = (settings.opacity.coerceIn(0.1f, 1f) * 255).toInt() and 0xFF
+            val alphaMask = alphaInt shl 24
+            strokePaint.color = alphaMask
+            strokePaint.strokeWidth = strokeWidth
             // Binary search skips the entire history on long videos.
             var first = layout.binarySearch { it.positionMs.compareTo(mediaPosition - 7000) }
             if (first < 0) first = -first - 1
             val nativeCanvas = drawContext.canvas.nativeCanvas
             val translator = if (settings.translateComments) translateText else null
+            if (translator != null && (cachedRevision != revision || cachedTextSize != textSize || cachedBlockedWords != settings.blockedWords)) {
+                translationCache.clear()
+                cachedRevision = revision
+                cachedTextSize = textSize
+                cachedBlockedWords = settings.blockedWords
+            }
+            var lastSizeScale = Float.NaN
+            var lastFont = -1
             for (index in first until layout.size) {
                 val item = layout[index]
                 val elapsed = mediaPosition - item.positionMs
                 if (elapsed < 0) break
                 if (elapsed > if (item.fixed == 0) 7000 else 4000) continue
-                val translated = translator?.invoke(item.text)?.replace('\n', ' ')?.trim()?.takeIf(String::isNotEmpty)
-                if (translated != null && settings.blockedWords.any { translated.contains(it, ignoreCase = true) }) continue
-                val drawText = translated ?: item.text
-                paint.textSize = textSize * item.sizeScale
-                paint.typeface = typefaces[item.font]
-                paint.color = alphaMask or item.colorRgb
-                val drawWidth = if (drawText == item.text) item.width else paint.measureText(drawText)
+                if (lastSizeScale != item.sizeScale) {
+                    val scaledSize = textSize * item.sizeScale
+                    fillPaint.textSize = scaledSize
+                    strokePaint.textSize = scaledSize
+                    lastSizeScale = item.sizeScale
+                }
+                if (lastFont != item.font) {
+                    val tf = typefaces[item.font]
+                    fillPaint.typeface = tf
+                    strokePaint.typeface = tf
+                    lastFont = item.font
+                }
+                val drawText: String
+                val drawWidth: Float
+                if (translator != null) {
+                    val cacheKey = if (item.sizeScale == 1f && item.font == 0) item.text
+                    else "${item.sizeScale}:${item.font}:${item.text}"
+                    var resolved = translationCache[cacheKey]
+                    if (resolved == null) {
+                        val raw = translator.invoke(item.text)
+                        val cleaned = raw?.let { s ->
+                            val replaced = if ('\n' in s) s.replace('\n', ' ') else s
+                            replaced.trim().takeIf(String::isNotEmpty)
+                        }
+                        if (cleaned != null) {
+                            val isBlocked = settings.blockedWords.isNotEmpty() &&
+                                settings.blockedWords.any { cleaned.contains(it, ignoreCase = true) }
+                            val w = if (isBlocked) 0f else fillPaint.measureText(cleaned)
+                            resolved = CachedDanmakuTranslation(cleaned, w, isBlocked)
+                            if (translationCache.size >= 512) translationCache.clear()
+                            translationCache[cacheKey] = resolved
+                        }
+                    }
+                    if (resolved != null) {
+                        if (resolved.blocked) continue
+                        drawText = resolved.text
+                        drawWidth = resolved.width
+                    } else {
+                        drawText = item.text
+                        drawWidth = item.width
+                    }
+                } else {
+                    drawText = item.text
+                    drawWidth = item.width
+                }
+                fillPaint.color = alphaMask or item.colorRgb
                 val x = if (item.fixed != 0) (size.width - drawWidth) / 2f else
                     size.width - (size.width + drawWidth) * (elapsed / 7000f)
                 val y = if (item.fixed == 2) size.height * settings.areaFraction - item.lane * laneHeight - 10f
                     else (item.lane + item.laneSpan) * laneHeight
-                nativeCanvas.drawText(drawText, x, y, paint)
+                nativeCanvas.drawText(drawText, x, y, strokePaint)
+                nativeCanvas.drawText(drawText, x, y, fillPaint)
             }
         }
     }

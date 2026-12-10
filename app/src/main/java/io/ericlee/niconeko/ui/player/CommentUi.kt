@@ -37,6 +37,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 internal fun PlayerCommentList(
@@ -86,17 +88,19 @@ internal fun PlayerCommentList(
                 Text("暂无评论", color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium)
             }
-        } else LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
-            items(displayed, key = { it.id }) { comment ->
-                CommentListItem(
-                    comment = comment,
-                    isLive = isLive,
-                    onSeek = onSeek,
-                    translationModel = translationModel,
-                    translateComments = translateComments,
-                )
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        } else {
+            val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+                items(displayed, key = { it.id }, contentType = { "comment" }) { comment ->
+                    CommentListItem(
+                        comment = comment,
+                        isLive = isLive,
+                        onSeek = onSeek,
+                        translationModel = translationModel,
+                        translateComments = translateComments,
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = dividerColor)
+                }
             }
         }
     }
@@ -110,22 +114,34 @@ private fun CommentListItem(
     translationModel: TranslationViewModel?,
     translateComments: Boolean,
 ) {
-    val activeTranslationModel = if (translateComments && !isNonTranslatableComment(comment.body)) translationModel else null
-    val translationState = if (activeTranslationModel != null) {
+    val nonTranslatable = remember(comment.body) { isNonTranslatableComment(comment.body) }
+    val activeTranslationModel = if (translateComments && !nonTranslatable) translationModel else null
+    val translationOutcome = if (activeTranslationModel != null) {
+        val initial = remember(comment.body, activeTranslationModel) {
+            activeTranslationModel.peekCached(comment.body) to null
+        }
         remember(comment.body, activeTranslationModel) {
             activeTranslationModel.stateFor(comment.body)
-        }.collectAsStateWithLifecycle().value
+                .map { state -> state?.translated to state?.error }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = initial).value
     } else null
     LaunchedEffect(comment.body, activeTranslationModel) {
-        activeTranslationModel?.translate(comment.body)
+        if (activeTranslationModel != null && translationOutcome?.first == null) {
+            activeTranslationModel.translate(comment.body)
+        }
     }
-    val translatedText = translationState?.translated?.trim()?.takeIf { it.isNotEmpty() && it != comment.body }
+    val translatedText = translationOutcome?.first?.trim()?.takeIf { it.isNotEmpty() && it != comment.body }
+    val translationError = translationOutcome?.second
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top) {
-        if (!isLive) Text(timeText(comment.positionMs), style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(end = 12.dp).then(if (onSeek != null)
-                Modifier.clickable(onClickLabel = "跳转到评论位置") { onSeek(comment.positionMs) } else Modifier))
+        if (!isLive) {
+            val formattedTime = remember(comment.positionMs) { timeText(comment.positionMs) }
+            Text(formattedTime, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(end = 12.dp).then(if (onSeek != null)
+                    Modifier.clickable(onClickLabel = "跳转到评论位置") { onSeek(comment.positionMs) } else Modifier))
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(translatedText ?: comment.body, style = MaterialTheme.typography.bodyMedium)
             if (translatedText != null) {
@@ -134,7 +150,7 @@ private fun CommentListItem(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else if (activeTranslationModel != null && translationState?.error != null) {
+            } else if (activeTranslationModel != null && translationError != null) {
                 Text(
                     "翻译失败 · 点击重试",
                     style = MaterialTheme.typography.labelSmall,
@@ -142,9 +158,12 @@ private fun CommentListItem(
                     modifier = Modifier.clickable { activeTranslationModel.retry(comment.body) },
                 )
             }
-            if (isLive) commentClockText(comment.postedAt)?.let { posted ->
-                Text(posted, style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (isLive) {
+                val posted = remember(comment.postedAt) { commentClockText(comment.postedAt) }
+                if (posted != null) {
+                    Text(posted, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
@@ -250,14 +269,11 @@ internal fun PlayerCommentDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CommentCommandChoices(commands: String, sending: Boolean, onChange: (String) -> Unit) {
-    val selected = commands.split(Regex("\\s+")).map { it.lowercase(Locale.ROOT) }.toSet()
-    val choices = listOf(
-        "white" to "白色", "red" to "红色", "blue" to "蓝色",
-        "naka" to "滚动", "ue" to "顶部", "shita" to "底部",
-        "medium" to "标准", "small" to "小字", "big" to "大字", "184" to "匿名",
-    )
+    val selected = remember(commands) {
+        commands.split(WHITESPACE_REGEX).map { it.lowercase(Locale.ROOT) }.toSet()
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        choices.forEach { (value, label) ->
+        COMMENT_COMMAND_CHOICES.forEach { (value, label) ->
             val defaultSelected = when (value) {
                 "white" -> selected.none { it in COMMENT_COLOR_COMMANDS || it.startsWith('#') }
                 "naka" -> selected.none { it in COMMENT_POSITION_COMMANDS }
@@ -271,7 +287,7 @@ private fun CommentCommandChoices(commands: String, sending: Boolean, onChange: 
 }
 
 internal fun selectCommentCommand(input: String, value: String): String {
-    val tokens = input.split(Regex("\\s+")).filter(String::isNotBlank)
+    val tokens = input.split(WHITESPACE_REGEX).filter(String::isNotBlank)
     val group = when (value) {
         in COMMENT_POSITION_COMMANDS -> COMMENT_POSITION_COMMANDS
         in COMMENT_SIZE_COMMANDS -> COMMENT_SIZE_COMMANDS
@@ -279,7 +295,7 @@ internal fun selectCommentCommand(input: String, value: String): String {
         else -> COMMENT_COLOR_COMMANDS.keys
     }
     val filtered = tokens.filterNot { token -> token.lowercase(Locale.ROOT) in group ||
-        (value !in setOf("ue", "shita", "naka", "big", "medium", "small", "184") && token.startsWith('#')) }
+        (value !in NON_COLOR_COMMAND_VALUES && token.startsWith('#')) }
     return (filtered + if (value == "184" && tokens.any { it == "184" }) emptyList() else listOf(value)).joinToString(" ")
 }
 
@@ -349,6 +365,15 @@ internal fun FullscreenCommentInput(
     }
 }
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+private val NON_COLOR_COMMAND_VALUES = setOf("ue", "shita", "naka", "big", "medium", "small", "184")
+private val COMMENT_COMMAND_CHOICES = listOf(
+    "white" to "白色", "red" to "红色", "blue" to "蓝色",
+    "naka" to "滚动", "ue" to "顶部", "shita" to "底部",
+    "medium" to "标准", "small" to "小字", "big" to "大字", "184" to "匿名",
+)
+private val COMMENT_CLOCK_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+
 private fun commentClockText(postedAt: String): String? = runCatching {
-    DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault()).format(Instant.parse(postedAt))
+    Instant.parse(postedAt).atZone(ZoneId.systemDefault()).format(COMMENT_CLOCK_FORMATTER)
 }.getOrNull()

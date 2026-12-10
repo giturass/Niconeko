@@ -141,7 +141,7 @@ internal fun AccountLibraryScreen(
                     if (current.updating) item(span = { GridItemSpan(maxLineSpan) }) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    items(current.videos, key = { it.id }) { video ->
+                    items(current.videos, key = { it.id }, contentType = { "video_card" }) { video ->
                         TranslatedVideoCard(video,
                             saved = isFavorites || video.id in savedIds,
                             queued = !isFavorites || video.id in queuedIds,

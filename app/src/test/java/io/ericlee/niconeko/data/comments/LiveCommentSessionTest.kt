@@ -278,6 +278,38 @@ class LiveCommentSessionTest {
         }
     }
 
+    @Test fun `batched segment frames deduplicate and preserve chronological order`() = runBlocking {
+        MockWebServer().use { server ->
+            val frames = Buffer()
+            listOf(
+                Triple("id-3", "third", 300L),
+                Triple("id-1", "first", 100L),
+                Triple("id-2", "second", 200L),
+                Triple("id-1", "first-dup", 100L),
+            ).forEach { (id, body, vpos) ->
+                val chat = proto(s(1, body), n(3, vpos))
+                val chunk = proto(b(1, proto(s(1, id))), b(2, proto(b(1, chat))))
+                frames.write(varint(chunk.size.toLong())).write(chunk)
+            }
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/view" -> viewResponse("/batch")
+                    "/batch" -> MockResponse().setBody(frames.clone())
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = LiveCommentSession(OkHttpClient(), scope, false, send = { true },
+                resolveResource = { server.url(it.encodedPath) })
+            try {
+                session.onWatchMessage(descriptor())
+                withTimeout(5000) { while (session.state.value.comments.size < 3) delay(10) }
+                assertEquals(listOf("id-1", "id-2", "id-3"), session.state.value.comments.map { it.id })
+                assertEquals(listOf(1000L, 2000L, 3000L), session.state.value.comments.map { it.positionMs })
+            } finally { session.close(); scope.cancel() }
+        }
+    }
+
     private fun descriptor() = """{"type":"messageServer","data":{"viewUri":"https://mpn.live.nicovideo.jp/view","vposBaseTime":"2026-12-10T00:00:00Z"}}"""
     private fun viewResponse(vararg paths: String): MockResponse {
         val buffer = Buffer()

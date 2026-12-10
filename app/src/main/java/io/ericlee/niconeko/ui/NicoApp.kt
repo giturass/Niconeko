@@ -115,6 +115,8 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     val homeGrid = rememberLazyGridState()
     val searchGrid = rememberLazyGridState()
     val favorites by model.favorites.collectAsStateWithLifecycle()
+    val favoriteIds = remember(favorites) { favorites.mapTo(HashSet(favorites.size)) { it.id } }
+    val watchLaterIds = remember(watchLater) { watchLater.mapTo(HashSet(watchLater.size)) { it.id } }
     var destination by rememberSaveable { mutableStateOf(Destination.Home) }
     var myPage by rememberSaveable { mutableStateOf(MyPage.Account) }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -512,7 +514,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                 }
                 if (video != null) {
                     // Keep this call site alive when the detail shrinks; the PlayerView never moves owners.
-                    VideoDetailScreen(video, favorites.any { it.id == video.id },
+                    VideoDetailScreen(video, video.id in favoriteIds,
                         modifier = if (mini) Modifier.align(Alignment.BottomEnd)
                             .padding(start = if (expanded && showNavigation) 80.dp else 0.dp,
                                 bottom = if (!expanded && showNavigation) maxOf(navigationHeight, systemBottom + 80.dp) else systemBottom)
@@ -526,7 +528,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                         onToggleLike = { model.toggleLike(video) },
                         onRefreshActions = { model.refreshVideoActions(video) },
                         translationModel = translationModel, autoTranslate = settings.autoTranslate,
-                        isWatchLater = watchLater.any { it.id == video.id },
+                        isWatchLater = video.id in watchLaterIds,
                         onToggleWatchLater = { model.toggleWatchLater(video) },
                         sessionCookie = model.sessionCookie(),
                         retainExistingSession = video.id == restoredVideoId && account.revision == 0L,
@@ -673,7 +675,7 @@ private fun FeedScreen(
                     TextButton(onClick = onClearSearches) { Text("清空") }
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(searches) { term ->
+                    items(searches, key = { it }, contentType = { "search_history" }) { term ->
                         SuggestionChip(onClick = { query = term; onSearchAll(term); focusManager.clearFocus() }, label = {
                             Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
                         })
@@ -686,7 +688,7 @@ private fun FeedScreen(
                 Text("中文找兴趣 · 点击使用对应日文关键词", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(suggestedSearchTopics) { topic ->
+                    items(suggestedSearchTopics, key = { it.label }, contentType = { "topic" }) { topic ->
                         SuggestionChip(onClick = {
                             query = queryForTopic(topic)
                             onSearchAll(query)
@@ -737,7 +739,7 @@ private fun FeedScreen(
                 if (recommendations) "暂无推荐" else if (searchMode && feed.query.isBlank()) "想看点什么？" else "还没有找到",
                 if (recommendations) "" else if (searchMode && feed.query.isBlank()) "输入关键词，或选择上方的中文兴趣词。" else "试试日文原标题，或切换到「全部」分类。")
         }
-        items(feed.videos, key = { it.id }) { item ->
+        items(feed.videos, key = { it.id }, contentType = { "video_card" }) { item ->
             TranslatedVideoCard(item, item.id in savedIds, item.id in queuedIds, settings.compactCards,
                 settings.autoTranslate, translationModel, { onOpen(item) }, { onSave(item) }, { onQueue(item) })
         }

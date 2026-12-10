@@ -135,7 +135,7 @@ class LivePlaybackRepository internal constructor(
             started = true
         }
         try {
-            if (!Regex("lv[1-9][0-9]{0,18}").matches(lvId) || lvId.removePrefix("lv").toLongOrNull() == null) {
+            if (!LV_ID_PATTERN.matches(lvId) || lvId.removePrefix("lv").toLongOrNull() == null) {
                 throw LivePlaybackException("无效的直播编号。")
             }
             val url = watchBase.newBuilder().addPathSegments("watch/$lvId").build()
@@ -324,8 +324,8 @@ internal fun liveStartWatchingMessage(commentable: Boolean = false): String = bu
 }.toString()
 
 internal fun parseLiveWatchPage(html: String, expectedId: String, authenticated: Boolean): LiveWatchMetadata {
-    val attributes = Regex("<script\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(html)
-        .map { tag -> Regex("([\\w-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')").findAll(tag.value)
+    val attributes = SCRIPT_TAG_PATTERN.findAll(html)
+        .map { tag -> SCRIPT_ATTR_PATTERN.findAll(tag.value)
             .associate { it.groupValues[1].lowercase() to decodeLiveHtmlAttribute(it.groupValues[2].ifEmpty { it.groupValues[3] }) } }
         .firstOrNull { it["id"] == "embedded-data" } ?: throw LivePlaybackException("直播信息暂时无法读取，节目可能不存在或受到访问限制。")
     val data = runCatching { Json.parseToJsonElement(attributes["data-props"].orEmpty()) as? JsonObject }.getOrNull()
@@ -419,7 +419,7 @@ private fun parseLiveCookie(item: JsonObject, url: HttpUrl): Cookie? {
     val value = item.text("value") ?: throw LivePlaybackException("直播临时凭据格式无效，请重试。")
     val domain = item.text("domain")?.removePrefix(".") ?: throw LivePlaybackException("直播临时凭据缺少域限制。")
     val path = item.text("path") ?: throw LivePlaybackException("直播临时凭据缺少路径限制。")
-    if (!Regex("[A-Za-z0-9_-]{1,128}").matches(name) || value.length > 16384 ||
+    if (!COOKIE_NAME_PATTERN.matches(name) || value.length > 16384 ||
         listOf(value, domain, path).any { field -> field.any { it.code < 32 || it == ';' } } ||
         !path.startsWith('/') || !(url.host == domain || url.host.endsWith(".$domain")) ||
         !(domain == "nicovideo.jp" || domain.endsWith(".nicovideo.jp") || domain == "dmc.nico" || domain.endsWith(".dmc.nico"))) {
@@ -440,13 +440,13 @@ private fun trustedLiveUrl(url: HttpUrl, socketOnly: Boolean = false): Boolean =
     (url.host.endsWith(".nicovideo.jp") || (!socketOnly && url.host.endsWith(".dmc.nico")))
 
 internal fun liveQualityHeights(qualities: List<String>): List<Int> = qualities.mapNotNull {
-    Regex("([0-9]{2,4})p(?:[0-9]+fps)?").find(it)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { height -> height in 1..4320 }
+    LIVE_QUALITY_HEIGHT_PATTERN.find(it)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { height -> height in 1..4320 }
 }.distinct().sortedDescending()
 
 internal fun parseLiveHlsHeights(master: String): List<Int> {
     if (!master.trimStart().startsWith("#EXTM3U")) throw LivePlaybackException("直播 HLS 列表无法读取，请重新打开直播。")
     return master.lineSequence().filter { it.startsWith("#EXT-X-STREAM-INF:") }.mapNotNull {
-        Regex("(?:^|,)RESOLUTION=[0-9]+x([0-9]+)(?:,|$)").find(it.substringAfter(':'))
+        HLS_RESOLUTION_PATTERN.find(it.substringAfter(':'))
             ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { height -> height in 1..4320 }
     }.distinct().sortedDescending().toList()
 }
@@ -500,7 +500,15 @@ internal fun liveConnectionError(error: Throwable, status: Int?, stage: LivePlay
         retryable = failure in setOf(LiveConnectionFailure.Dns, LiveConnectionFailure.Timeout, LiveConnectionFailure.Network))
 }
 
-private fun decodeLiveHtmlAttribute(text: String): String = Regex("&(?:quot|apos|amp|lt|gt|#[0-9]+|#x[0-9a-fA-F]+);").replace(text) {
+private val LV_ID_PATTERN = Regex("lv[1-9][0-9]{0,18}")
+private val SCRIPT_TAG_PATTERN = Regex("<script\\b[^>]*>", RegexOption.IGNORE_CASE)
+private val SCRIPT_ATTR_PATTERN = Regex("([\\w-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
+private val COOKIE_NAME_PATTERN = Regex("[A-Za-z0-9_-]{1,128}")
+private val LIVE_QUALITY_HEIGHT_PATTERN = Regex("([0-9]{2,4})p(?:[0-9]+fps)?")
+private val HLS_RESOLUTION_PATTERN = Regex("(?:^|,)RESOLUTION=[0-9]+x([0-9]+)(?:,|$)")
+private val HTML_ENTITY_PATTERN = Regex("&(?:quot|apos|amp|lt|gt|#[0-9]+|#x[0-9a-fA-F]+);")
+
+private fun decodeLiveHtmlAttribute(text: String): String = HTML_ENTITY_PATTERN.replace(text) {
     when (val name = it.value.removePrefix("&").removeSuffix(";")) {
         "quot" -> "\""; "apos" -> "'"; "amp" -> "&"; "lt" -> "<"; "gt" -> ">"
         else -> {

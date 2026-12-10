@@ -139,4 +139,16 @@ class DanmakuLayoutTest {
         )
         assertEquals(listOf("うぽつ", "かわいい"), selected)
     }
+
+    @Test fun `presorted and unsorted comments produce identical chronological layout`() {
+        val sorted = listOf(
+            DanmakuComment("a", "first", 1000L, emptyList()),
+            DanmakuComment("b", "second", 2000L, listOf("RED")),
+            DanmakuComment("c", "third", 3000L, listOf("big", "ue")),
+        )
+        val unsorted = listOf(sorted[2], sorted[0], sorted[1])
+        val layoutSorted = layoutDanmaku(sorted, emptySet(), 1f, 800f, 4, 24f, { it.length * 12f })
+        val layoutUnsorted = layoutDanmaku(unsorted, emptySet(), 1f, 800f, 4, 24f, { it.length * 12f })
+        assertEquals(layoutSorted, layoutUnsorted)
+    }
 }

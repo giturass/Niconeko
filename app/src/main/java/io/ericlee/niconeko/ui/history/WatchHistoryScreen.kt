@@ -20,7 +20,10 @@ import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+private val WATCH_HISTORY_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,13 +70,13 @@ internal fun WatchHistoryScreen(
                         }
                     }
                 } else {
-                    items(state.items, key = { it.video.id }) { item ->
+                    items(state.items, key = { it.video.id }, contentType = { "history_card" }) { item ->
                         val video = item.video
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             val viewedAt = remember(item.viewedAt) {
                                 runCatching {
                                     OffsetDateTime.parse(item.viewedAt).atZoneSameInstant(ZoneId.systemDefault())
-                                        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                                        .format(WATCH_HISTORY_DATE_FORMATTER)
                                 }.getOrNull()
                             }
                             if (viewedAt != null) Text(viewedAt, style = MaterialTheme.typography.labelMedium,

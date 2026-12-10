@@ -14,7 +14,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import okhttp3.Call
 import okhttp3.Callback
@@ -38,8 +40,11 @@ class CreatorRepository(
     private val watchBase: HttpUrl = "https://www.nicovideo.jp/".toHttpUrl(),
     private val nowNanos: () -> Long = System::nanoTime,
 ) {
-    // One active request, and a second waiter checks the cache before sending a duplicate.
-    private val mutex = Mutex()
+    // Bounded concurrency across distinct creators, while per-key locks coalesce duplicate lookups.
+    private val permits = Semaphore(MAX_CONCURRENT_REQUESTS)
+    private val keyLocksGuard = Any()
+    private data class KeyLock(val mutex: Mutex = Mutex(), var refs: Int = 0)
+    private val keyLocks = HashMap<String, KeyLock>()
     private val cacheLock = Any()
     private data class CacheEntry(val creator: Creator?, val expiresAt: Long)
     private val cache = object : LinkedHashMap<String, CacheEntry>(32, 0.75f, true) {
@@ -66,39 +71,52 @@ class CreatorRepository(
         synchronized(cacheLock) {
             cache[cacheKey]?.takeIf { it.expiresAt > nowNanos() }
         }?.let { return it.creator }
-        return mutex.withLock {
-            currentCoroutineContext().ensureActive()
-            synchronized(cacheLock) {
-                cache[cacheKey]?.takeIf { it.expiresAt > nowNanos() }
-            }?.let { return@withLock it.creator }
-            val creator = if (known?.type == CreatorType.User) {
-                val data = request(userBase.newBuilder().addPathSegments("v1/users/${known.id}").build())
-                val user = data.obj("user") ?: invalid()
-                parseCreator(user, CreatorType.User, nameKey = "nickname", icon = user.obj("icons")?.text("large")
-                    ?: user.obj("icons")?.text("small")) ?: invalid()
-            } else {
-                // Old saved videos and channel search hits may lack names/identities. Watch metadata
-                // provides them without resolving a playback source or requesting access rights.
-                val data = request(watchBase.newBuilder().addPathSegments("api/watch/v3_guest/${video.id}")
-                    .addQueryParameter("actionTrackId", "${ClientIdentity.NAME}_${System.currentTimeMillis()}").build(),
-                    accept = "*/*", allowRestrictedMetadata = true)
-                val channel = data.obj("channel")
-                val owner = data.obj("owner")
-                when {
-                    channel != null -> parseCreator(channel, CreatorType.Channel, "name",
-                        channel.obj("thumbnail")?.text("url") ?: channel.text("iconUrl")) ?: invalid()
-                    owner != null -> parseCreator(owner, CreatorType.User, "nickname", owner.text("iconUrl")) ?: invalid()
-                    else -> null // Removed/anonymous uploader: never turn a numeric placeholder into a person.
+        val keyLock = synchronized(keyLocksGuard) {
+            keyLocks.getOrPut(cacheKey) { KeyLock() }.also { it.refs++ }
+        }
+        try {
+            return keyLock.mutex.withLock {
+                currentCoroutineContext().ensureActive()
+                synchronized(cacheLock) {
+                    cache[cacheKey]?.takeIf { it.expiresAt > nowNanos() }
+                }?.let { return@withLock it.creator }
+                permits.withPermit {
+                    currentCoroutineContext().ensureActive()
+                    val creator = if (known?.type == CreatorType.User) {
+                        val data = request(userBase.newBuilder().addPathSegments("v1/users/${known.id}").build())
+                        val user = data.obj("user") ?: invalid()
+                        parseCreator(user, CreatorType.User, nameKey = "nickname", icon = user.obj("icons")?.text("large")
+                            ?: user.obj("icons")?.text("small")) ?: invalid()
+                    } else {
+                        // Old saved videos and channel search hits may lack names/identities. Watch metadata
+                        // provides them without resolving a playback source or requesting access rights.
+                        val data = request(watchBase.newBuilder().addPathSegments("api/watch/v3_guest/${video.id}")
+                            .addQueryParameter("actionTrackId", "${ClientIdentity.NAME}_${System.currentTimeMillis()}").build(),
+                            accept = "*/*", allowRestrictedMetadata = true)
+                        val channel = data.obj("channel")
+                        val owner = data.obj("owner")
+                        when {
+                            channel != null -> parseCreator(channel, CreatorType.Channel, "name",
+                                channel.obj("thumbnail")?.text("url") ?: channel.text("iconUrl")) ?: invalid()
+                            owner != null -> parseCreator(owner, CreatorType.User, "nickname", owner.text("iconUrl")) ?: invalid()
+                            else -> null // Removed/anonymous uploader: never turn a numeric placeholder into a person.
+                        }
+                    }
+                    if (known != null && creator != null && creator.key != known.key) invalid()
+                    currentCoroutineContext().ensureActive()
+                    val entry = CacheEntry(creator, nowNanos() + TimeUnit.MINUTES.toNanos(if (creator == null) 1 else 15))
+                    synchronized(cacheLock) {
+                        cache[cacheKey] = entry
+                        creator?.let { cache[it.key] = entry }
+                    }
+                    creator
                 }
             }
-            if (known != null && creator != null && creator.key != known.key) invalid()
-            currentCoroutineContext().ensureActive()
-            val entry = CacheEntry(creator, nowNanos() + TimeUnit.MINUTES.toNanos(if (creator == null) 1 else 15))
-            synchronized(cacheLock) {
-                cache[cacheKey] = entry
-                creator?.let { cache[it.key] = entry }
+        } finally {
+            synchronized(keyLocksGuard) {
+                keyLock.refs--
+                if (keyLock.refs <= 0) keyLocks.remove(cacheKey, keyLock)
             }
-            creator
         }
     }
 
@@ -150,6 +168,7 @@ class CreatorRepository(
 
     companion object {
         internal const val CACHE_LIMIT = 256
+        private const val MAX_CONCURRENT_REQUESTS = 3
     }
 }
 
