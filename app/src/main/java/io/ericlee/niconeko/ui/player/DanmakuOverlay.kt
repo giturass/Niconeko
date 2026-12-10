@@ -17,7 +17,9 @@ import io.ericlee.niconeko.data.comments.commentCommandColor
 import io.ericlee.niconeko.data.comments.commentCommandFont
 import io.ericlee.niconeko.data.comments.commentCommandPosition
 import io.ericlee.niconeko.data.comments.commentCommandSizeScale
+import io.ericlee.niconeko.data.translation.isNonTranslatableComment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -30,6 +32,8 @@ data class DanmakuSettings(
     val areaFraction: Float = 0.5f,
     val density: Float = 0.6f,
     val blockedWords: Set<String> = emptySet(),
+    val translateComments: Boolean = false,
+    val translateOutgoingToJapanese: Boolean = false,
 )
 
 @Composable
@@ -44,6 +48,8 @@ fun rememberDanmakuSettings(): MutableState<DanmakuSettings> {
             areaFraction = preferences.getFloat("areaFraction", 0.5f).coerceIn(0.25f, 1f),
             density = preferences.getFloat("density", 0.6f).coerceIn(0.1f, 1f),
             blockedWords = preferences.getStringSet("blockedWords", emptySet()).orEmpty().toSet(),
+            translateComments = preferences.getBoolean("translateComments", false),
+            translateOutgoingToJapanese = preferences.getBoolean("translateOutgoingToJapanese", false),
         ))
     }
     LaunchedEffect(state.value) {
@@ -51,7 +57,9 @@ fun rememberDanmakuSettings(): MutableState<DanmakuSettings> {
         preferences.edit().putBoolean("enabled", settings.enabled)
             .putFloat("opacity", settings.opacity).putFloat("textScale", settings.textScale)
             .putFloat("areaFraction", settings.areaFraction).putFloat("density", settings.density)
-            .putStringSet("blockedWords", settings.blockedWords.toSet()).apply()
+            .putStringSet("blockedWords", settings.blockedWords.toSet())
+            .putBoolean("translateComments", settings.translateComments)
+            .putBoolean("translateOutgoingToJapanese", settings.translateOutgoingToJapanese).apply()
     }
     return state
 }
@@ -156,6 +164,32 @@ internal fun layoutDanmaku(
     }
 }
 
+internal fun selectUpcomingCommentsForTranslation(
+    layout: List<LaidOutComment>,
+    positionMs: Long,
+    windowBehindMs: Long = 2_000L,
+    windowAheadMs: Long = 15_000L,
+    maxCount: Int = 12,
+    isAlreadyTranslated: (String) -> Boolean = { false },
+): List<String> {
+    if (layout.isEmpty() || maxCount <= 0) return emptyList()
+    val startMs = positionMs - windowBehindMs
+    val endMs = positionMs + windowAheadMs
+    var first = layout.binarySearch { it.positionMs.compareTo(startMs) }
+    if (first < 0) first = -first - 1
+    val selected = LinkedHashSet<String>()
+    for (index in first until layout.size) {
+        val item = layout[index]
+        if (item.positionMs > endMs) break
+        val text = item.text
+        if (!isNonTranslatableComment(text) && !isAlreadyTranslated(text)) {
+            selected.add(text)
+            if (selected.size >= maxCount) break
+        }
+    }
+    return selected.toList()
+}
+
 /** Positions derive from media time: pausing, seeking and speed changes stay synchronized. */
 @Composable
 fun DanmakuOverlay(
@@ -165,6 +199,9 @@ fun DanmakuOverlay(
     modifier: Modifier = Modifier,
     positionProvider: () -> Long,
     pausedPositionProvider: () -> Long = positionProvider,
+    translateText: ((String) -> String?)? = null,
+    translationRevision: Long = 0L,
+    onRequestTranslation: ((String) -> Unit)? = null,
 ) {
     if (!settings.enabled) return
     val density = LocalDensity.current
@@ -225,8 +262,28 @@ fun DanmakuOverlay(
                 while (isActive) withFrameNanos { frame.longValue = it }
             }
         }
+        val currentTranslateText by rememberUpdatedState(translateText)
+        val currentRequestTranslation by rememberUpdatedState(onRequestTranslation)
+        val currentPositionProvider by rememberUpdatedState(positionProvider)
+        val currentPausedPositionProvider by rememberUpdatedState(pausedPositionProvider)
+        LaunchedEffect(settings.translateComments, layout, isPlaying) {
+            if (!settings.translateComments || layout.isEmpty()) return@LaunchedEffect
+            val request = currentRequestTranslation ?: return@LaunchedEffect
+            while (isActive) {
+                val pos = if (isPlaying) currentPositionProvider() else currentPausedPositionProvider()
+                val upcoming = selectUpcomingCommentsForTranslation(
+                    layout = layout,
+                    positionMs = pos,
+                    isAlreadyTranslated = { text -> currentTranslateText?.invoke(text) != null },
+                )
+                upcoming.forEach(request)
+                if (!isPlaying) break
+                delay(1500)
+            }
+        }
         Canvas(Modifier.fillMaxSize()) {
             if (layout.isEmpty()) return@Canvas
+            @Suppress("UNUSED_VARIABLE") val revision = translationRevision
             val mediaPosition = if (isPlaying) {
                 @Suppress("UNUSED_VARIABLE") val frameTime = frame.longValue
                 positionProvider()
@@ -238,19 +295,24 @@ fun DanmakuOverlay(
             var first = layout.binarySearch { it.positionMs.compareTo(mediaPosition - 7000) }
             if (first < 0) first = -first - 1
             val nativeCanvas = drawContext.canvas.nativeCanvas
+            val translator = if (settings.translateComments) translateText else null
             for (index in first until layout.size) {
                 val item = layout[index]
                 val elapsed = mediaPosition - item.positionMs
                 if (elapsed < 0) break
                 if (elapsed > if (item.fixed == 0) 7000 else 4000) continue
-                val x = if (item.fixed != 0) (size.width - item.width) / 2f else
-                    size.width - (size.width + item.width) * (elapsed / 7000f)
-                val y = if (item.fixed == 2) size.height * settings.areaFraction - item.lane * laneHeight - 10f
-                    else (item.lane + item.laneSpan) * laneHeight
+                val translated = translator?.invoke(item.text)?.replace('\n', ' ')?.trim()?.takeIf(String::isNotEmpty)
+                if (translated != null && settings.blockedWords.any { translated.contains(it, ignoreCase = true) }) continue
+                val drawText = translated ?: item.text
                 paint.textSize = textSize * item.sizeScale
                 paint.typeface = typefaces[item.font]
                 paint.color = alphaMask or item.colorRgb
-                nativeCanvas.drawText(item.text, x, y, paint)
+                val drawWidth = if (drawText == item.text) item.width else paint.measureText(drawText)
+                val x = if (item.fixed != 0) (size.width - drawWidth) / 2f else
+                    size.width - (size.width + drawWidth) * (elapsed / 7000f)
+                val y = if (item.fixed == 2) size.height * settings.areaFraction - item.lane * laneHeight - 10f
+                    else (item.lane + item.laneSpan) * laneHeight
+                nativeCanvas.drawText(drawText, x, y, paint)
             }
         }
     }
@@ -262,6 +324,22 @@ fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) 
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("显示弹幕", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Switch(settings.enabled, { onChange(settings.copy(enabled = it)) })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("翻译弹幕与评论", style = MaterialTheme.typography.titleSmall)
+                Text("自动将日文弹幕与评论翻译为中文", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(settings.translateComments, { onChange(settings.copy(translateComments = it)) })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("发送时转为日语", style = MaterialTheme.typography.titleSmall)
+                Text("发送弹幕或评论前自动翻译为日语", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(settings.translateOutgoingToJapanese, { onChange(settings.copy(translateOutgoingToJapanese = it)) })
         }
         Text("透明度 ${(settings.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
         Slider(settings.opacity, { onChange(settings.copy(opacity = it)) }, valueRange = 0.2f..1f)

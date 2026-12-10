@@ -281,4 +281,45 @@ class TranslationRepositoryTest {
             assertTrue(keyError?.message.orEmpty().contains("API Key"))
         } finally { cache.deleteRecursively() }
     }
+
+    @Test fun japaneseTranslationUsesJapanesePromptAndIsolatesCacheFromChinese() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("中文译文")))
+                server.enqueue(MockResponse().setBody(answer("すごすぎる")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/v1/chat/completions"))
+                val text = "太强了"
+                assertEquals("中文译文", repository.translate(text))
+                assertEquals("すごすぎる", repository.translateToJapanese(text))
+                assertEquals(2, server.requestCount)
+                val zhRequest = server.takeRequest().body.readUtf8()
+                val jaRequest = server.takeRequest().body.readUtf8()
+                assertTrue(zhRequest.contains("简体中文"))
+                assertTrue(jaRequest.contains("日语"))
+                assertEquals("中文译文", repository.peekCached(text, TranslationTarget.Chinese))
+                assertEquals("すごすぎる", repository.peekCached(text, TranslationTarget.Japanese))
+                // Disk caches stay isolated across instances too.
+                val restored = TranslationRepository(cache, endpoint = server.url("/v1/chat/completions"))
+                assertEquals("中文译文", restored.translate(text))
+                assertEquals("すごすぎる", restored.translateToJapanese(text))
+                assertEquals(2, server.requestCount)
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun nonTranslatableCommentFilterSkipsPureSymbolsAndLaughterOnly() {
+        assertTrue(isNonTranslatableComment(""))
+        assertTrue(isNonTranslatableComment("   "))
+        assertTrue(isNonTranslatableComment("88888888"))
+        assertTrue(isNonTranslatableComment("wwwwww"))
+        assertTrue(isNonTranslatableComment("ＷＷＷ！！"))
+        assertTrue(isNonTranslatableComment("！？…🎵"))
+        assertTrue(isNonTranslatableComment("https://example.org/watch/sm9"))
+        assertFalse(isNonTranslatableComment("草"))
+        assertFalse(isNonTranslatableComment("かわいい"))
+        assertFalse(isNonTranslatableComment("太强了"))
+        assertFalse(isNonTranslatableComment("wow"))
+        assertFalse(isNonTranslatableComment("うぽつ 8888"))
+    }
 }

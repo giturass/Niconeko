@@ -208,4 +208,18 @@ class TranslationCoordinatorTest {
         advanceUntilIdle()
         assertEquals("恢复", coordinator.stateFor("err").value?.translated)
     }
+
+    @Test fun `revision increments on completed translations and cache clear`() = runTest {
+        val coordinator = TranslationCoordinator(
+            scope = this,
+            translateText = { "zh:$it" },
+        )
+        val initial = coordinator.revision.value
+        coordinator.translate("one")
+        advanceUntilIdle()
+        assertEquals(initial + 1, coordinator.revision.value)
+        coordinator.clearCache()
+        advanceUntilIdle()
+        assertEquals(initial + 2, coordinator.revision.value)
+    }
 }

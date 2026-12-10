@@ -158,6 +158,7 @@ fun VideoDetailScreen(
                         danmaku = danmaku,
                         onDanmakuChange = { danmaku = it },
                         commentBridge = commentBridge,
+                        translationModel = translationModel,
                         modifier = Modifier.fillMaxWidth().height(playerHeight),
                     )
                 }
@@ -183,6 +184,9 @@ fun VideoDetailScreen(
                         loading = commentBridge.state.loading, error = commentBridge.state.error,
                         onRefresh = { commentBridge.actions?.refresh?.invoke() }, isLive = video.isLive,
                         onSeek = commentBridge.actions?.seek,
+                        translationModel = translationModel,
+                        translateComments = danmaku.translateComments,
+                        onToggleTranslateComments = { enabled -> danmaku = danmaku.copy(translateComments = enabled) },
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     ) else LazyColumn(
                         state = introductionScroll,

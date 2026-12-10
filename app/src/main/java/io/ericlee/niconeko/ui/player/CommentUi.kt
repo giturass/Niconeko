@@ -23,13 +23,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ericlee.niconeko.data.comments.CommentPostRepository
 import io.ericlee.niconeko.data.comments.COMMENT_COLOR_COMMANDS
 import io.ericlee.niconeko.data.comments.COMMENT_POSITION_COMMANDS
 import io.ericlee.niconeko.data.comments.COMMENT_SIZE_COMMANDS
 import io.ericlee.niconeko.data.comments.DanmakuComment
 import io.ericlee.niconeko.data.comments.commentBodyCodePointCount
+import io.ericlee.niconeko.data.translation.isNonTranslatableComment
 import io.ericlee.niconeko.ui.components.NicoSymbol
+import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -44,9 +47,30 @@ internal fun PlayerCommentList(
     isLive: Boolean,
     modifier: Modifier = Modifier,
     onSeek: ((Long) -> Unit)? = null,
+    translationModel: TranslationViewModel? = null,
+    translateComments: Boolean = false,
+    onToggleTranslateComments: ((Boolean) -> Unit)? = null,
 ) {
     val displayed = remember(comments, isLive) { if (isLive) comments.asReversed() else comments }
     Column(modifier) {
+        if (onToggleTranslateComments != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (displayed.isEmpty()) "评论" else "共 ${displayed.size} 条",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                FilterChip(
+                    selected = translateComments,
+                    onClick = { onToggleTranslateComments(!translateComments) },
+                    label = { Text(if (translateComments) "已开启中文翻译" else "翻译为中文") },
+                )
+            }
+        }
         if (loading && displayed.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -64,22 +88,63 @@ internal fun PlayerCommentList(
             }
         } else LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
             items(displayed, key = { it.id }) { comment ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.Top) {
-                    if (!isLive) Text(timeText(comment.positionMs), style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(end = 12.dp).then(if (onSeek != null)
-                            Modifier.clickable(onClickLabel = "跳转到评论位置") { onSeek(comment.positionMs) } else Modifier))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(comment.body, style = MaterialTheme.typography.bodyMedium)
-                        if (isLive) commentClockText(comment.postedAt)?.let { posted ->
-                            Text(posted, style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
+                CommentListItem(
+                    comment = comment,
+                    isLive = isLive,
+                    onSeek = onSeek,
+                    translationModel = translationModel,
+                    translateComments = translateComments,
+                )
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentListItem(
+    comment: DanmakuComment,
+    isLive: Boolean,
+    onSeek: ((Long) -> Unit)?,
+    translationModel: TranslationViewModel?,
+    translateComments: Boolean,
+) {
+    val activeTranslationModel = if (translateComments && !isNonTranslatableComment(comment.body)) translationModel else null
+    val translationState = if (activeTranslationModel != null) {
+        remember(comment.body, activeTranslationModel) {
+            activeTranslationModel.stateFor(comment.body)
+        }.collectAsStateWithLifecycle().value
+    } else null
+    LaunchedEffect(comment.body, activeTranslationModel) {
+        activeTranslationModel?.translate(comment.body)
+    }
+    val translatedText = translationState?.translated?.trim()?.takeIf { it.isNotEmpty() && it != comment.body }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top) {
+        if (!isLive) Text(timeText(comment.positionMs), style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(end = 12.dp).then(if (onSeek != null)
+                Modifier.clickable(onClickLabel = "跳转到评论位置") { onSeek(comment.positionMs) } else Modifier))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(translatedText ?: comment.body, style = MaterialTheme.typography.bodyMedium)
+            if (translatedText != null) {
+                Text(
+                    comment.body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (activeTranslationModel != null && translationState?.error != null) {
+                Text(
+                    "翻译失败 · 点击重试",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.clickable { activeTranslationModel.retry(comment.body) },
+                )
+            }
+            if (isLive) commentClockText(comment.postedAt)?.let { posted ->
+                Text(posted, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -97,30 +162,88 @@ internal fun PlayerCommentDialog(
     onCommandsChange: (String) -> Unit,
     onSend: () -> Unit,
     onDismiss: () -> Unit,
+    translating: Boolean = false,
+    originalBody: String? = null,
+    alreadyTranslated: Boolean = false,
+    translateBeforeSend: Boolean = false,
+    onTranslateToJapanese: (() -> Unit)? = null,
+    onRestoreOriginal: (() -> Unit)? = null,
+    onToggleTranslateBeforeSend: ((Boolean) -> Unit)? = null,
 ) {
+    val busy = sending || translating
     val count = commentBodyCodePointCount(body)
-    val canSend = !sending && body.isNotBlank() && count <= CommentPostRepository.MAX_BODY_CODE_POINTS
+    val willAutoTranslate = translateBeforeSend && !alreadyTranslated && onTranslateToJapanese != null
+    val canSend = !busy && body.isNotBlank() && (willAutoTranslate || count <= CommentPostRepository.MAX_BODY_CODE_POINTS)
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text(if (isLive) "发送评论" else "发送弹幕") },
         text = {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(body, onBodyChange, Modifier.fillMaxWidth().focusRequester(focusRequester),
-                    label = { Text("内容") }, enabled = !sending, minLines = 2, maxLines = 4,
-                    isError = count > CommentPostRepository.MAX_BODY_CODE_POINTS,
-                    supportingText = { Text("$count / ${CommentPostRepository.MAX_BODY_CODE_POINTS}") },
+                    label = { Text("内容") }, enabled = !busy, minLines = 2, maxLines = 4,
+                    isError = !willAutoTranslate && count > CommentPostRepository.MAX_BODY_CODE_POINTS,
+                    supportingText = {
+                        Text(
+                            if (originalBody != null && alreadyTranslated) "$count / ${CommentPostRepository.MAX_BODY_CODE_POINTS} · 已转为日语"
+                            else "$count / ${CommentPostRepository.MAX_BODY_CODE_POINTS}",
+                        )
+                    },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }))
+                if (onTranslateToJapanese != null || onToggleTranslateBeforeSend != null) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (onTranslateToJapanese != null) {
+                            OutlinedButton(
+                                onClick = onTranslateToJapanese,
+                                enabled = !busy && body.isNotBlank(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text(if (translating) "转换中…" else "转为日语")
+                            }
+                        }
+                        if (originalBody != null && onRestoreOriginal != null) {
+                            TextButton(
+                                onClick = onRestoreOriginal,
+                                enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text("还原原文")
+                            }
+                        }
+                        if (onToggleTranslateBeforeSend != null) {
+                            FilterChip(
+                                selected = translateBeforeSend,
+                                enabled = !busy,
+                                onClick = { onToggleTranslateBeforeSend(!translateBeforeSend) },
+                                label = { Text("发送前转日语") },
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(commands, onCommandsChange, Modifier.fillMaxWidth(), label = { Text("命令") },
-                    enabled = !sending, singleLine = true)
-                CommentCommandChoices(commands, sending, onCommandsChange)
-                if (sending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    enabled = !busy, singleLine = true)
+                CommentCommandChoices(commands, busy, onCommandsChange)
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
-        confirmButton = { TextButton(onClick = onSend, enabled = canSend) { Text(if (sending) "发送中" else "发送") } },
+        confirmButton = {
+            TextButton(onClick = onSend, enabled = canSend) {
+                Text(
+                    when {
+                        translating -> "转换中"
+                        sending -> "发送中"
+                        willAutoTranslate -> "转日语并发送"
+                        else -> "发送"
+                    },
+                )
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
 }
 
@@ -170,9 +293,14 @@ internal fun FullscreenCommentInput(
     onFocusChanged: (Boolean) -> Unit,
     enabled: Boolean,
     modifier: Modifier = Modifier,
+    translating: Boolean = false,
+    translateToJapanese: Boolean = false,
+    onToggleTranslateToJapanese: (() -> Unit)? = null,
 ) {
-    val active = enabled && !sending
-    val canSend = active && body.isNotBlank() && commentBodyCodePointCount(body) <= CommentPostRepository.MAX_BODY_CODE_POINTS
+    val busy = sending || translating
+    val active = enabled && !busy
+    val canSend = active && body.isNotBlank() &&
+        (translateToJapanese || commentBodyCodePointCount(body) <= CommentPostRepository.MAX_BODY_CODE_POINTS)
     Row(modifier.heightIn(min = 44.dp)
         .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
@@ -187,12 +315,35 @@ internal fun FullscreenCommentInput(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
             decorationBox = { inner ->
-                Box { if (body.isEmpty()) Text("发个弹幕…", style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.65f)); inner() }
+                Box {
+                    if (body.isEmpty()) Text(
+                        if (translateToJapanese) "发个弹幕（转日语）…" else "发个弹幕…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.65f),
+                    )
+                    inner()
+                }
             })
+        if (onToggleTranslateToJapanese != null) {
+            Surface(
+                onClick = onToggleTranslateToJapanese,
+                enabled = active,
+                shape = RoundedCornerShape(12.dp),
+                color = if (translateToJapanese) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
+                contentColor = if (translateToJapanese) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.padding(end = 2.dp),
+            ) {
+                Text(
+                    text = "日",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
         IconButton(onClick = onSend, enabled = canSend, modifier = Modifier.size(40.dp)) {
-            if (sending) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-            else Icon(NicoSymbol.Arrow.vector, "发送弹幕", tint = if (canSend) Color.White else Color.White.copy(alpha = 0.4f),
+            if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+            else Icon(NicoSymbol.Arrow.vector, if (translateToJapanese) "转为日语并发送弹幕" else "发送弹幕",
+                tint = if (canSend) Color.White else Color.White.copy(alpha = 0.4f),
                 modifier = Modifier.size(18.dp))
         }
     }

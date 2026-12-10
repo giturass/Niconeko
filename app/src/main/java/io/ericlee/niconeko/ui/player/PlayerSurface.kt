@@ -96,6 +96,10 @@ internal fun PlayerSurface(
     onCommentFocusChanged: (Boolean) -> Unit,
     onCancelComment: () -> Unit,
     commentPositionProvider: (() -> Long)? = null,
+    translateCommentText: ((String) -> String?)? = null,
+    translationRevision: Long = 0L,
+    onRequestCommentTranslation: ((String) -> Unit)? = null,
+    onToggleTranslateOutgoingToJapanese: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
@@ -214,6 +218,9 @@ internal fun PlayerSurface(
             modifier = Modifier.fillMaxSize(),
             positionProvider = commentPositionProvider ?: { if (player.isReleased) progress.position else player.currentPosition },
             pausedPositionProvider = { progress.position },
+            translateText = translateCommentText,
+            translationRevision = translationRevision,
+            onRequestTranslation = onRequestCommentTranslation,
         )
         if (!inPictureInPicture && !minimized) Box(Modifier.fillMaxSize()
             .semantics {
@@ -389,9 +396,12 @@ internal fun PlayerSurface(
                     if (fullscreen) Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                         FullscreenCommentInput(
                             body = commentState.body, sending = commentState.sending,
+                            translating = commentState.translating,
                             onBodyChange = onCommentBodyChange, onSend = onSendComment,
                             onOpenCommands = onOpenCommentCommands, onFocusChanged = onCommentFocusChanged,
                             enabled = barsVisible, modifier = Modifier.fillMaxWidth(0.75f),
+                            translateToJapanese = danmaku.translateOutgoingToJapanese,
+                            onToggleTranslateToJapanese = onToggleTranslateOutgoingToJapanese,
                         )
                     } else {
                         if (isLive) Text("直播", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)

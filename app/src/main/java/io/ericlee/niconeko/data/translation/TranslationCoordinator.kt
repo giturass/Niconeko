@@ -29,6 +29,8 @@ class TranslationCoordinator(
     private val flows = HashMap<String, MutableStateFlow<TranslationState?>>()
     private val mutableClearingCache = MutableStateFlow(false)
     val clearingCache: StateFlow<Boolean> = mutableClearingCache.asStateFlow()
+    private val mutableRevision = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = mutableRevision.asStateFlow()
 
     private val pending = LinkedHashSet<String>()
     private val priorityPending = LinkedHashSet<String>()
@@ -116,6 +118,7 @@ class TranslationCoordinator(
         states.clear()
         flows.values.forEach { it.value = null }
         pruneUnsubscribedFlows()
+        mutableRevision.value += 1
         mutableClearingCache.value = true
         val clearing = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -158,7 +161,10 @@ class TranslationCoordinator(
                     activeText = text
                     try {
                         val translated = translateText(text)
-                        if (generation == startedGeneration) update(text, TranslationState(translated = translated))
+                        if (generation == startedGeneration) {
+                            update(text, TranslationState(translated = translated))
+                            mutableRevision.value += 1
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {

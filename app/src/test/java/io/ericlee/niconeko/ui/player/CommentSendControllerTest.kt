@@ -281,5 +281,116 @@ class CommentSendControllerTest {
         assertEquals(1, requests)
     }
 
+    @Test fun `manual Japanese translation updates draft supports restore and avoids re-translating on send`() = runTest {
+        var translateCalls = 0
+        val submitted = mutableListOf<String>()
+        val controller = CommentSendController(
+            scope = this,
+            post = { body, time, _ -> submitted += body; comment(body, time) },
+            onPosted = {},
+            translateToJapanese = { text ->
+                translateCalls++
+                "JA:$text"
+            },
+        )
+        controller.open(3000)
+        controller.edit("太强了")
+        controller.translateDraftToJapanese()
+        advanceUntilIdle()
+        assertEquals(1, translateCalls)
+        assertEquals("JA:太强了", controller.state.value.body)
+        assertEquals("太强了", controller.state.value.originalBody)
+        assertEquals("JA:太强了", controller.state.value.translatedSource)
+
+        controller.restoreOriginalBody()
+        assertEquals("太强了", controller.state.value.body)
+        assertNull(controller.state.value.originalBody)
+        assertNull(controller.state.value.translatedSource)
+
+        controller.translateDraftToJapanese()
+        advanceUntilIdle()
+        assertEquals(2, translateCalls)
+        controller.send(translateBeforeSend = true)
+        advanceUntilIdle()
+        assertEquals(2, translateCalls)
+        assertEquals(listOf("JA:太强了"), submitted)
+        assertNull(controller.state.value.originalBody)
+        assertNull(controller.state.value.translatedSource)
+    }
+
+    @Test fun `send with translateBeforeSend translates before posting and blocks sending on failure`() = runTest {
+        var failTranslate = true
+        val submitted = mutableListOf<Pair<String, Long>>()
+        val controller = CommentSendController(
+            scope = this,
+            post = { body, time, _ -> submitted += body to time; comment(body, time) },
+            onPosted = {},
+            translateToJapanese = { text ->
+                if (failTranslate) throw IOException("翻译服务繁忙")
+                "すごい：$text"
+            },
+        )
+        controller.open(4500)
+        controller.edit("好厉害")
+        controller.send(translateBeforeSend = true)
+        advanceUntilIdle()
+        assertTrue(submitted.isEmpty())
+        assertTrue(controller.state.value.open)
+        assertEquals("好厉害", controller.state.value.body)
+        assertEquals("翻译服务繁忙", controller.state.value.error)
+
+        failTranslate = false
+        controller.send(translateBeforeSend = true)
+        advanceUntilIdle()
+        assertEquals(listOf("すごい：好厉害" to 4500L), submitted)
+        assertFalse(controller.state.value.open)
+        assertEquals("弹幕已发送", controller.state.value.notice)
+    }
+
+    @Test fun `Japanese translation exceeding 75 code points stops before posting and lets user edit or restore`() = runTest {
+        var postCalls = 0
+        val longJapanese = "あ".repeat(76)
+        val controller = CommentSendController(
+            scope = this,
+            post = { body, time, _ -> postCalls++; comment(body, time) },
+            onPosted = {},
+            translateToJapanese = { longJapanese },
+        )
+        controller.open(1000)
+        controller.edit("简短中文")
+        controller.send(translateBeforeSend = true)
+        advanceUntilIdle()
+        assertEquals(0, postCalls)
+        assertTrue(controller.state.value.open)
+        assertEquals(longJapanese, controller.state.value.body)
+        assertEquals("简短中文", controller.state.value.originalBody)
+        assertTrue(controller.state.value.error.orEmpty().contains("75"))
+    }
+
+    @Test fun `cancel rejects a late Japanese translation even when translator ignores cancellation`() = runTest {
+        val late = CompletableDeferred<String>()
+        var postCalls = 0
+        val controller = CommentSendController(
+            scope = backgroundScope,
+            post = { body, time, _ -> postCalls++; comment(body, time) },
+            onPosted = {},
+            translateToJapanese = { withContext(NonCancellable) { late.await() } },
+        )
+        controller.open(1000)
+        controller.edit("旧输入")
+        controller.send(translateBeforeSend = true)
+        runCurrent()
+        assertTrue(controller.state.value.translating)
+        controller.cancel()
+        assertFalse(controller.state.value.translating)
+        controller.open(2000)
+        controller.edit("新输入")
+        late.complete("遅れた日本語")
+        runCurrent()
+        assertEquals(0, postCalls)
+        assertEquals("新输入", controller.state.value.body)
+        assertTrue(controller.state.value.open)
+    }
+
     private fun comment(body: String, time: Long) = DanmakuComment("1173108780:main:ack", body, time, listOf("184"))
 }

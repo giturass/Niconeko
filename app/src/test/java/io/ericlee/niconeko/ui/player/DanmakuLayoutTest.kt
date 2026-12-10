@@ -117,4 +117,26 @@ class DanmakuLayoutTest {
         assertEquals(1, item.font)
         assertEquals(0x123456, item.colorRgb)
     }
+
+    @Test fun `upcoming comment selection respects time window deduplicates and skips non translatable or cached`() {
+        val layout = listOf(
+            LaidOutComment(1_000L, "古すぎる", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(9_000L, "888888", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(10_000L, "うぽつ", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(10_500L, "うぽつ", 0xFFFFFF, 1, 50f, 0),
+            LaidOutComment(11_000L, "既訳済み", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(12_000L, "かわいい", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(13_000L, "すごい", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(40_000L, "遠すぎる", 0xFFFFFF, 0, 50f, 0),
+        )
+        val selected = selectUpcomingCommentsForTranslation(
+            layout = layout,
+            positionMs = 10_000L,
+            windowBehindMs = 2_000L,
+            windowAheadMs = 15_000L,
+            maxCount = 2,
+            isAlreadyTranslated = { it == "既訳済み" },
+        )
+        assertEquals(listOf("うぽつ", "かわいい"), selected)
+    }
 }

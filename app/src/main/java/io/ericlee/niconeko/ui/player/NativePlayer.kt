@@ -55,6 +55,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import io.ericlee.niconeko.ui.components.NicoIcon
 import io.ericlee.niconeko.ui.components.NicoSymbol
+import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 
@@ -74,7 +75,8 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
     reloadToken: Int = 0,
     retainExistingSession: Boolean = false,
     playbackVideo: Video = Video(videoId, videoTitle, "", countsKnown = false),
-    commentBridge: PlayerCommentBridge) {
+    commentBridge: PlayerCommentBridge,
+    translationModel: TranslationViewModel? = null) {
     val context = LocalContext.current
     var session by remember(videoId, sessionCookie, reloadToken) { mutableStateOf<PlaybackSession?>(null) }
     var connectionError by remember(videoId, sessionCookie, reloadToken) { mutableStateOf(false) }
@@ -140,7 +142,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
         NativePlayerContent(videoId, onRetry, modifier, videoTitle,
             onBack, fullscreen, onToggleFullscreen, onExitFullscreen,
             onPortraitVideoChanged, danmaku, onDanmakuChange,
-            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, commentBridge, challengeController)
+            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, commentBridge, challengeController, translationModel)
     }
 }
 
@@ -160,7 +162,8 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     onLogin: () -> Unit,
     onLiveMetadata: (String, String, String, Creator?) -> Unit,
     commentBridge: PlayerCommentBridge,
-    challengeController: CommentChallengeController) {
+    challengeController: CommentChallengeController,
+    translationModel: TranslationViewModel?) {
     val context = LocalContext.current
     val activity = context.activity()
     val focusManager = LocalFocusManager.current
@@ -242,7 +245,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     val playerView = remember(player) { PlayerView(context).apply { useController = false; this.player = player } }
     val interactionScope = rememberCoroutineScope()
     val currentPostTarget by rememberUpdatedState(source?.commentPostTarget)
-    val sender = remember(session, commentPostRepository) {
+    val sender = remember(session, commentPostRepository, translationModel) {
         CommentSendController(interactionScope, post = { body, timestamp, commands ->
             if (isLive) {
                 session.postLiveComment(body, liveMediaPosition(), commands)
@@ -254,9 +257,10 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         }, onPosted = { comment ->
             acknowledgedPosts = (acknowledgedPosts + comment).distinctBy { it.id }.takeLast(200)
             comments = (listOf(comment) + comments).distinctBy { it.id }.take(MAX_VIDEO_COMMENTS).sortedBy { it.positionMs }
-        })
+        }, translateToJapanese = translationModel?.let { model -> { text -> model.translateToJapanese(text) } })
     }
     val sendState by sender.state.collectAsState()
+    val translationRevision = translationModel?.revision?.collectAsState()?.value ?: 0L
     fun cancelFullscreenComment() {
         sender.cancel()
         challengeController.cancel()
@@ -270,7 +274,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var imeWasVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(imeVisible, fullscreen, composerFocused, sendState.open, sendState.sending, showCommentDialog, challengeRequest) {
+    LaunchedEffect(imeVisible, fullscreen, composerFocused, sendState.open, sendState.busy, showCommentDialog, challengeRequest) {
         if (!fullscreen || showCommentDialog || challengeRequest != null) {
             imeWasVisible = false
             return@LaunchedEffect
@@ -279,7 +283,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             if (composerFocused || sendState.open) imeWasVisible = true
         } else if (imeWasVisible) {
             imeWasVisible = false
-            if ((composerFocused || sendState.open) && !sendState.sending) {
+            if ((composerFocused || sendState.open) && !sendState.busy) {
                 cancelFullscreenComment()
             }
         }
@@ -309,8 +313,8 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             setSpeed = { if (!player.isReleased) player.setPlaybackSpeed(it) }, initialSpeed = speed, isLive = isLive)
     }
     LaunchedEffect(speed) { interaction.updateBaseSpeed(speed) }
-    LaunchedEffect(showCommentDialog, composerFocused, sendState.sending, fullscreen) {
-        interaction.setCommentEditing(showCommentDialog || composerFocused || (fullscreen && sendState.sending))
+    LaunchedEffect(showCommentDialog, composerFocused, sendState.busy, fullscreen) {
+        interaction.setCommentEditing(showCommentDialog || composerFocused || (fullscreen && sendState.busy))
     }
     LaunchedEffect(fullscreen) {
         if (!fullscreen) {
@@ -561,12 +565,12 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         },
         onSendComment = {
             if (!sender.state.value.open) openComposer(false)
-            sender.send()
+            sender.send(translateBeforeSend = danmaku.translateOutgoingToJapanese)
         },
         onOpenCommentCommands = { openComposer(true) },
         onCommentFocusChanged = { focused ->
             if (focused) openComposer(false)
-            else if (!showCommentDialog && !sender.state.value.sending) {
+            else if (!showCommentDialog && !sender.state.value.busy) {
                 sender.cancel()
                 if (!isLive) commentPlayback?.finish()
             }
@@ -574,17 +578,33 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         },
         onCancelComment = ::cancelFullscreenComment,
         commentPositionProvider = if (isLive) ({ if (player.isReleased) progress.position else liveMediaPosition() }) else null,
+        translateCommentText = translationModel?.let { it::peekCached },
+        translationRevision = translationRevision,
+        onRequestCommentTranslation = translationModel?.let { model -> { text -> model.translate(text) } },
+        onToggleTranslateOutgoingToJapanese = translationModel?.let {
+            { onDanmakuChange(danmaku.copy(translateOutgoingToJapanese = !danmaku.translateOutgoingToJapanese)) }
+        },
     )
     if (showCommentDialog && sendState.open && challengeRequest == null && !minimized && !inPictureInPicture) {
         PlayerCommentDialog(
             body = sendState.body, commands = sendState.commands, sending = sendState.sending,
             error = sendState.error, isLive = isLive, onBodyChange = sender::edit,
-            onCommandsChange = sender::editCommands, onSend = sender::send,
+            onCommandsChange = sender::editCommands,
+            onSend = { sender.send(translateBeforeSend = danmaku.translateOutgoingToJapanese) },
             onDismiss = {
                 sender.cancel()
                 challengeController.cancel()
                 showCommentDialog = false
                 if (!isLive) commentPlayback?.finish()
+            },
+            translating = sendState.translating,
+            originalBody = sendState.originalBody,
+            alreadyTranslated = sendState.body.isNotBlank() && sendState.body == sendState.translatedSource,
+            translateBeforeSend = danmaku.translateOutgoingToJapanese,
+            onTranslateToJapanese = translationModel?.let { { sender.translateDraftToJapanese() } },
+            onRestoreOriginal = sender::restoreOriginalBody,
+            onToggleTranslateBeforeSend = translationModel?.let {
+                { enabled -> onDanmakuChange(danmaku.copy(translateOutgoingToJapanese = enabled)) }
             },
         )
     }
