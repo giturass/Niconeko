@@ -61,26 +61,17 @@ internal fun AccountCard(state: AccountState, social: AccountSocialState, onLogi
                     }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(profile?.nickname ?: "未登录", modifier = Modifier.weight(1f).alignByBaseline(),
-                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (state.hasSession) {
-                            AccountCountNumber(social.counts?.followerCount, Modifier.alignByBaseline())
-                            AccountCountNumber(social.counts?.followingCount, Modifier.alignByBaseline())
-                        }
-                    }
+                    Text(profile?.nickname ?: "未登录", style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     profile?.let {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("UID ${it.userId}", modifier = Modifier.weight(1f).alignByBaseline(),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (state.hasSession) {
-                                AccountCountLabel("粉丝", Modifier.alignByBaseline())
-                                AccountCountLabel("关注", Modifier.alignByBaseline())
-                            }
-                        }
+                        Text("UID ${it.userId}", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                }
+                Button(onClick = onLogin, enabled = !state.loading, contentPadding = AccountActionButtonPadding) {
+                    Text(if (state.hasSession || state.savedAccounts.isNotEmpty()) "切换账号" else "登录账号",
+                        maxLines = 1, softWrap = false)
                 }
             }
             if (profile?.isPremium == true) Surface(shape = RoundedCornerShape(8.dp),
@@ -99,29 +90,35 @@ internal fun AccountCard(state: AccountState, social: AccountSocialState, onLogi
                     TextButton(onClick = onRefreshSocial, enabled = !social.loading) { Text("重试") }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onLogin, enabled = !state.loading, modifier = Modifier.weight(1f)) {
-                    Text(if (state.hasSession || state.savedAccounts.isNotEmpty()) "切换账号" else "登录账号")
-                }
-                if (state.hasSession) {
-                    Button(onClick = onLogout, modifier = Modifier.weight(1f)) { Text("退出登录") }
+            if (state.hasSession) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        AccountCount(social.counts?.followerCount, "粉丝")
+                        AccountCount(social.counts?.followingCount, "关注")
+                    }
+                    Button(onClick = onLogout, contentPadding = AccountActionButtonPadding) {
+                        Text("退出登录", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
     }
 }
 
-@Composable
-private fun AccountCountNumber(count: Long?, modifier: Modifier) {
-    Text(count?.let(::compactCount) ?: "—", modifier = modifier.width(48.dp),
-        style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
-        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-}
+private val AccountActionButtonPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
 
 @Composable
-private fun AccountCountLabel(label: String, modifier: Modifier) {
-    Text(label, modifier = modifier.width(48.dp), textAlign = TextAlign.Center,
-        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun AccountCount(count: Long?, label: String) {
+    Column(modifier = Modifier.widthIn(min = 48.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(count?.let(::compactCount) ?: "—", style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
+        Text(label, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
