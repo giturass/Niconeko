@@ -21,6 +21,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,6 +53,8 @@ internal fun PlayerCommentList(
     translationModel: TranslationViewModel? = null,
     translateComments: Boolean = false,
     onToggleTranslateComments: ((Boolean) -> Unit)? = null,
+    nicoruBusyIds: Set<String> = emptySet(),
+    onNicoru: ((DanmakuComment) -> Unit)? = null,
 ) {
     val displayed = remember(comments, isLive) { if (isLive) comments.asReversed() else comments }
     Column(modifier) {
@@ -98,6 +101,8 @@ internal fun PlayerCommentList(
                         onSeek = onSeek,
                         translationModel = translationModel,
                         translateComments = translateComments,
+                        nicoruBusy = comment.id in nicoruBusyIds,
+                        onNicoru = onNicoru,
                     )
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = dividerColor)
                 }
@@ -113,6 +118,8 @@ private fun CommentListItem(
     onSeek: ((Long) -> Unit)?,
     translationModel: TranslationViewModel?,
     translateComments: Boolean,
+    nicoruBusy: Boolean = false,
+    onNicoru: ((DanmakuComment) -> Unit)? = null,
 ) {
     val nonTranslatable = remember(comment.body) { isNonTranslatableComment(comment.body) }
     val activeTranslationModel = if (translateComments && !nonTranslatable) translationModel else null
@@ -163,6 +170,44 @@ private fun CommentListItem(
                 if (posted != null) {
                     Text(posted, style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        val canNicoru = !isLive && onNicoru != null &&
+            comment.threadId.isNotEmpty() && comment.fork.isNotEmpty() && comment.commentNo > 0L
+        if (canNicoru) {
+            val nicorued = comment.nicoruId != null
+            val nicoruColor = if (nicorued) NICORU_ACTIVE_COLOR
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (comment.nicoruCount > 0) 0.9f else 0.65f)
+            Row(
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clickable(
+                        enabled = !nicoruBusy,
+                        role = Role.Button,
+                        onClickLabel = if (nicorued) "已微笑" else "微笑",
+                        onClick = { onNicoru?.invoke(comment) },
+                    )
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (nicoruBusy) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = nicoruColor)
+                } else {
+                    Icon(
+                        NicoSymbol.Smile.vector,
+                        contentDescription = if (nicorued) "已微笑" else "微笑",
+                        tint = nicoruColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                if (comment.nicoruCount > 0) {
+                    Text(
+                        text = comment.nicoruCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = nicoruColor,
+                    )
                 }
             }
         }
@@ -365,6 +410,7 @@ internal fun FullscreenCommentInput(
     }
 }
 
+private val NICORU_ACTIVE_COLOR = Color(0xFFF5A623)
 private val WHITESPACE_REGEX = Regex("\\s+")
 private val NON_COLOR_COMMAND_VALUES = setOf("ue", "shita", "naka", "big", "medium", "small", "184")
 private val COMMENT_COMMAND_CHOICES = listOf(

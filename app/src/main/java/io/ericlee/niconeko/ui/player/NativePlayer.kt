@@ -39,10 +39,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
+import io.ericlee.niconeko.data.comments.CommentNicoruException
+import io.ericlee.niconeko.data.comments.CommentNicoruRepository
 import io.ericlee.niconeko.data.comments.CommentRepository
 import io.ericlee.niconeko.data.comments.DanmakuComment
 import io.ericlee.niconeko.data.comments.CommentPostRepository
 import io.ericlee.niconeko.data.comments.MAX_VIDEO_COMMENTS
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.player.PlaybackService
@@ -111,6 +117,9 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
     val commentPostRepository = remember(sessionCookie, challengeController) {
         CommentPostRepository(sessionCookie = { sessionCookie }, solveChallenge = challengeController::solve)
     }
+    val commentNicoruRepository = remember(sessionCookie) {
+        CommentNicoruRepository(sessionCookie = { sessionCookie })
+    }
     if (currentSession == null) {
         SideEffect {
             commentBridge.actions = null
@@ -142,7 +151,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
         NativePlayerContent(videoId, onRetry, modifier, videoTitle,
             onBack, fullscreen, onToggleFullscreen, onExitFullscreen,
             onPortraitVideoChanged, danmaku, onDanmakuChange,
-            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, commentBridge, challengeController, translationModel)
+            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, commentNicoruRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, commentBridge, challengeController, translationModel)
     }
 }
 
@@ -158,6 +167,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     minimized: Boolean = false, onExpand: () -> Unit = {}, onCloseMini: () -> Unit = {},
     session: PlaybackSession,
     commentPostRepository: CommentPostRepository,
+    commentNicoruRepository: CommentNicoruRepository,
     authenticated: Boolean,
     onLogin: () -> Unit,
     onLiveMetadata: (String, String, String, Creator?) -> Unit,
@@ -183,6 +193,8 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     var commentError by remember(videoId) { mutableStateOf<String?>(null) }
     var commentsLoading by remember(videoId) { mutableStateOf(true) }
     var commentReload by remember(videoId) { mutableIntStateOf(0) }
+    var nicoruBusyIds by remember(videoId) { mutableStateOf(emptySet<String>()) }
+    val nicoruJobs = remember(videoId) { mutableMapOf<String, Job>() }
     var panel by remember { mutableStateOf<PlayerPanel?>(null) }
     var showCommentDialog by remember { mutableStateOf(false) }
     var composerFocused by remember { mutableStateOf(false) }
@@ -289,7 +301,18 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             }
         }
     }
-    DisposableEffect(sender) { onDispose { sender.cancel() } }
+    DisposableEffect(sender) {
+        onDispose {
+            sender.cancel()
+            nicoruJobs.values.forEach { it.cancel() }
+            nicoruJobs.clear()
+        }
+    }
+    LaunchedEffect(source) {
+        nicoruJobs.values.forEach { it.cancel() }
+        nicoruJobs.clear()
+        nicoruBusyIds = emptySet()
+    }
     LaunchedEffect(source, minimized, inPictureInPicture) {
         commentPlayback?.abandon()
         challengeController.cancel()
@@ -362,16 +385,64 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             player.seekTo(if (duration == null) position.coerceAtLeast(0) else position.coerceIn(0, duration))
         }
     })
+    val currentNicoruServer by rememberUpdatedState(
+        (source?.comments?.get("server") as? JsonPrimitive)?.contentOrNull,
+    )
+    val currentNicoru by rememberUpdatedState<(DanmakuComment) -> Unit>({ targetComment ->
+        if (!isLive) {
+            if (!authenticated) {
+                onLogin()
+            } else if (targetComment.nicoruId != null) {
+                Toast.makeText(context, "已经点过微笑了", Toast.LENGTH_SHORT).show()
+            } else if (targetComment.id !in nicoruBusyIds) {
+                val server = currentNicoruServer
+                if (server.isNullOrBlank()) {
+                    Toast.makeText(context, "评论服务尚未就绪", Toast.LENGTH_SHORT).show()
+                } else {
+                    nicoruBusyIds = nicoruBusyIds + targetComment.id
+                    val job = interactionScope.launch {
+                        try {
+                            val result = commentNicoruRepository.nicoru(videoId, server, targetComment)
+                            comments = comments.map { item ->
+                                if (item.id == targetComment.id) item.copy(nicoruId = result.nicoruId, nicoruCount = result.nicoruCount)
+                                else item
+                            }
+                            acknowledgedPosts = acknowledgedPosts.map { item ->
+                                if (item.id == targetComment.id) item.copy(nicoruId = result.nicoruId, nicoruCount = result.nicoruCount)
+                                else item
+                            }
+                            Toast.makeText(context, "已微笑", Toast.LENGTH_SHORT).show()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: CommentNicoruException) {
+                            Toast.makeText(context, error.message ?: "微笑操作失败", Toast.LENGTH_SHORT).show()
+                            if (error.requiresLogin) onLogin()
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "微笑操作失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                        } finally {
+                            nicoruBusyIds = nicoruBusyIds - targetComment.id
+                            nicoruJobs.remove(targetComment.id)
+                        }
+                    }
+                    nicoruJobs[targetComment.id] = job
+                }
+            }
+        }
+    })
     DisposableEffect(session, commentBridge) {
-        val actions = PlayerCommentActions({ currentOpenComposer(true) }, { currentRefresh() },
-            if (isLive) null else { position -> currentSeek(position) })
+        val actions = PlayerCommentActions(
+            openComposer = { currentOpenComposer(true) },
+            refresh = { currentRefresh() },
+            seek = if (isLive) null else { position -> currentSeek(position) },
+            nicoru = if (isLive) null else { comment -> currentNicoru(comment) },
+        )
         commentBridge.actions = actions
         onDispose { if (commentBridge.actions === actions) commentBridge.actions = null }
     }
     val nextCommentsLoading = if (source == null) error == null else if (isLive) liveComments.loading else commentsLoading
     val nextCommentError = displayedCommentError ?: error?.takeIf { source == null }
-    LaunchedEffect(commentBridge, displayedComments, nextCommentsLoading, nextCommentError) {
-        commentBridge.state = PlayerCommentsState(displayedComments, nextCommentsLoading, nextCommentError)
+    LaunchedEffect(commentBridge, displayedComments, nextCommentsLoading, nextCommentError, nicoruBusyIds) {
+        commentBridge.state = PlayerCommentsState(displayedComments, nextCommentsLoading, nextCommentError, nicoruBusyIds)
     }
 
     fun savePosition() { session.savePosition() }

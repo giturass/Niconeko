@@ -173,6 +173,15 @@ fun VideoDetailScreen(
                             contentPadding = PaddingValues(horizontal = 8.dp)) {
                             Text("评论", color = if (showingComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        if (video.isLive) {
+                            TextButton(
+                                onClick = { watchUrl?.let { shareVideo(context, displayedTitle, it) } },
+                                enabled = watchUrl != null,
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) {
+                                Text("分享", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                         Spacer(Modifier.weight(1f))
                         FilledTonalButton(onClick = { commentBridge.actions?.openComposer?.invoke() },
                             enabled = commentBridge.actions != null,
@@ -187,6 +196,8 @@ fun VideoDetailScreen(
                         translationModel = translationModel,
                         translateComments = danmaku.translateComments,
                         onToggleTranslateComments = { enabled -> danmaku = danmaku.copy(translateComments = enabled) },
+                        nicoruBusyIds = commentBridge.state.nicoruBusyIds,
+                        onNicoru = commentBridge.actions?.nicoru,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     ) else LazyColumn(
                         state = introductionScroll,
@@ -237,19 +248,24 @@ fun VideoDetailScreen(
                                 onCopy = { text -> copyVideoText(context, "视频简介", text) },
                             )
                         }
-                        item(key = "actions") {
+                        if (!video.isLive) item(key = "actions") {
                             val busy = actionState?.loading == true || actionState?.updating == true
                             val liked = actionState?.liked == true
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (!video.isLive) DetailAction(if (liked) "已点赞" else "点赞", onToggleLike,
+                                DetailAction(if (liked) "已点赞" else "点赞", onToggleLike,
                                     modifier = Modifier.weight(1f), selected = liked, enabled = !busy) {
-                                    Icon(Icons.Default.Favorite, null)
+                                    Icon(
+                                        Icons.Default.Favorite,
+                                        null,
+                                        tint = if (liked) LIKE_ACTIVE_COLOR.copy(alpha = if (!busy) 1f else 0.38f)
+                                            else LocalContentColor.current,
+                                    )
                                 }
-                                if (!video.isLive) DetailAction(if (isFavorite) "管理收藏" else "收藏", onToggleFavorite,
+                                DetailAction(if (isFavorite) "已收藏" else "收藏", onToggleFavorite,
                                     modifier = Modifier.weight(1f), selected = isFavorite, enabled = !busy) {
                                     NicoIcon(if (isFavorite) NicoSymbol.Bookmark else NicoSymbol.BookmarkOutline)
                                 }
-                                if (!video.isLive) DetailAction(if (isWatchLater) "已加入稍后看" else "稍后看", onToggleWatchLater,
+                                DetailAction(if (isWatchLater) "已加入" else "稍后看", onToggleWatchLater,
                                     modifier = Modifier.weight(1f), selected = isWatchLater, enabled = !busy) { NicoIcon(NicoSymbol.History) }
                                 DetailAction("分享", { watchUrl?.let { shareVideo(context, displayedTitle, it) } },
                                     modifier = Modifier.weight(1f), enabled = watchUrl != null) { Icon(Icons.Default.Share, null) }
@@ -393,6 +409,8 @@ private fun MetadataCount(symbol: NicoSymbol, count: Long, label: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
+private val LIKE_ACTIVE_COLOR = Color(0xFFE53935)
 
 private fun copyVideoText(context: Context, label: String, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

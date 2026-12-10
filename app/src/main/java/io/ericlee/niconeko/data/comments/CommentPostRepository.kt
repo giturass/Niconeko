@@ -120,12 +120,20 @@ class CommentPostRepository internal constructor(
             .header("X-Client-Os-Type", "others")
             .post(OneShotCommentBody(payload.toString())).build()).awaitData(writing = true)
         val id = data.text("id")?.takeIf { it.isNotBlank() && it.length <= 256 } ?: invalidPostResponse()
-        (data["no"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+        val commentNo = (data["no"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
             ?.takeIf { it > 0 } ?: invalidPostResponse()
         // The response supplies id/no, not a comment object. Display only the acknowledged post,
         // preserving its captured video position; subsequent reads deduplicate by the server id.
-        return DanmakuComment(id = "${target.threadId}:main:$id", body = body, positionMs = positionMs,
-            commands = style)
+        return DanmakuComment(
+            id = "${target.threadId}:main:$id",
+            body = body,
+            positionMs = positionMs,
+            commands = style,
+            threadId = target.threadId,
+            fork = "main",
+            commentNo = commentNo,
+            isMyPost = true,
+        )
     }
 
     private fun headers(builder: Request.Builder, videoId: String) = builder

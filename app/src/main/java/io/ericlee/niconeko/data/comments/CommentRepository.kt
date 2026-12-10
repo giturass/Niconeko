@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -35,6 +36,12 @@ data class DanmakuComment(
     val userId: String = "",
     val score: Int = 0,
     val postedAt: String = "",
+    val threadId: String = "",
+    val fork: String = "",
+    val commentNo: Long = 0L,
+    val nicoruCount: Int = 0,
+    val nicoruId: String? = null,
+    val isMyPost: Boolean = false,
 )
 
 class CommentLoadException(message: String, val requiresLogin: Boolean = false) : IOException(message)
@@ -149,6 +156,15 @@ internal fun parseComments(body: String, httpStatus: Int = 200): List<DanmakuCom
                 userId = (comment["userId"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(256),
                 score = (comment["score"] as? JsonPrimitive)?.intOrNull ?: 0,
                 postedAt = (comment["postedAt"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(128),
+                threadId = threadId,
+                fork = fork,
+                commentNo = (comment["no"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+                    ?.takeIf { it > 0 } ?: 0L,
+                nicoruCount = (comment["nicoruCount"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+                    ?.coerceAtLeast(0) ?: 0,
+                nicoruId = (comment["nicoruId"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                    ?.takeIf { it.isNotBlank() && it.length <= 256 },
+                isMyPost = (comment["isMyPost"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true,
             )
             comments.putIfAbsent(parsed.id, parsed)
         }
