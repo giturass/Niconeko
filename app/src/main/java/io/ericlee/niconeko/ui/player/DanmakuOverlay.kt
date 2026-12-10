@@ -1,6 +1,7 @@
 package io.ericlee.niconeko.ui.player
 
 import android.graphics.Paint
+import androidx.core.content.edit
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -54,12 +55,16 @@ fun rememberDanmakuSettings(): MutableState<DanmakuSettings> {
     }
     LaunchedEffect(state.value) {
         val settings = state.value
-        preferences.edit().putBoolean("enabled", settings.enabled)
-            .putFloat("opacity", settings.opacity).putFloat("textScale", settings.textScale)
-            .putFloat("areaFraction", settings.areaFraction).putFloat("density", settings.density)
-            .putStringSet("blockedWords", settings.blockedWords.toSet())
-            .putBoolean("translateComments", settings.translateComments)
-            .putBoolean("translateOutgoingToJapanese", settings.translateOutgoingToJapanese).apply()
+        preferences.edit {
+            putBoolean("enabled", settings.enabled)
+            putFloat("opacity", settings.opacity)
+            putFloat("textScale", settings.textScale)
+            putFloat("areaFraction", settings.areaFraction)
+            putFloat("density", settings.density)
+            putStringSet("blockedWords", settings.blockedWords.toSet())
+            putBoolean("translateComments", settings.translateComments)
+            putBoolean("translateOutgoingToJapanese", settings.translateOutgoingToJapanese)
+        }
     }
     return state
 }
@@ -171,6 +176,16 @@ internal fun layoutDanmaku(
     }
 }
 
+internal fun lowerBoundByPositionMs(layout: List<LaidOutComment>, targetMs: Long): Int {
+    var low = 0
+    var high = layout.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (layout[mid].positionMs < targetMs) low = mid + 1 else high = mid
+    }
+    return low
+}
+
 internal fun selectUpcomingCommentsForTranslation(
     layout: List<LaidOutComment>,
     positionMs: Long,
@@ -182,8 +197,7 @@ internal fun selectUpcomingCommentsForTranslation(
     if (layout.isEmpty() || maxCount <= 0) return emptyList()
     val startMs = positionMs - windowBehindMs
     val endMs = positionMs + windowAheadMs
-    var first = layout.binarySearch { it.positionMs.compareTo(startMs) }
-    if (first < 0) first = -first - 1
+    val first = lowerBoundByPositionMs(layout, startMs)
     val selected = LinkedHashSet<String>()
     for (index in first until layout.size) {
         val item = layout[index]
@@ -322,9 +336,8 @@ fun DanmakuOverlay(
             val alphaMask = alphaInt shl 24
             strokePaint.color = alphaMask
             strokePaint.strokeWidth = strokeWidth
-            // Binary search skips the entire history on long videos.
-            var first = layout.binarySearch { it.positionMs.compareTo(mediaPosition - 7000) }
-            if (first < 0) first = -first - 1
+            // Lower-bound binary search skips history without missing duplicate timestamps at the boundary.
+            val first = lowerBoundByPositionMs(layout, mediaPosition - 7000)
             val nativeCanvas = drawContext.canvas.nativeCanvas
             val translator = if (settings.translateComments) translateText else null
             if (translator != null && (cachedRevision != revision || cachedTextSize != textSize || cachedBlockedWords != settings.blockedWords)) {

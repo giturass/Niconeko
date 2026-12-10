@@ -1,8 +1,8 @@
 package io.ericlee.niconeko.ui.player
 
 import android.content.Context
-import android.net.Uri
 import android.net.http.SslError
+import androidx.core.net.toUri
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
@@ -156,7 +156,7 @@ private class TurnstileView(
                             } catch (_: Exception) { fail() }
                         }
                     })
-                    postWebMessage(WebMessage(nonce, arrayOf(ports[1])), Uri.parse(BASE_ORIGIN))
+                    postWebMessage(WebMessage(nonce, arrayOf(ports[1])), BASE_ORIGIN.toUri())
                     bridged = true
                 } catch (_: Exception) { controller.fail(request.id, "当前设备不支持验证通信，请重试。") }
             }

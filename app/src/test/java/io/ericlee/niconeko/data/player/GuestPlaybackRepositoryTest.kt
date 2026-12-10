@@ -217,4 +217,29 @@ class GuestPlaybackRepositoryTest {
             .domain("nicovideo.jp").path("/").expiresAt(1).build()))
         assertTrue(jar.loadForRequest(cdn).isEmpty())
     }
+
+    @Test fun malformedContentUrlFailsWithPlaybackUnavailable() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{
+                "meta":{"status":200},"data":{
+                    "client":{"watchTrackId":"guest-track"},
+                    "media":{"domand":{"accessRightKey":"guest-key",
+                        "videos":[{"id":"video-h264-720p","height":720,"isAvailable":true}],
+                        "audios":[{"id":"audio-aac-128kbps","isAvailable":true}]}}
+                }
+            }"""))
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{
+                "meta":{"status":201},"data":{"contentUrl":"not a valid url"}
+            }"""))
+            val repository = GuestPlaybackRepository(server.url("/"), server.url("/"))
+            try {
+                val failure = runCatching { repository.resolve("sm9") }.exceptionOrNull()
+                assertTrue(failure is PlaybackUnavailable)
+                assertTrue(failure?.message.orEmpty().contains("不受支持的地址"))
+            } finally {
+                repository.close()
+                repository.awaitClosed()
+            }
+        }
+    }
 }

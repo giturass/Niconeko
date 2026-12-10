@@ -251,7 +251,7 @@ internal fun PlayerSurface(
                 detectDragGestures(
                     onDragStart = {
                         startPoint = it
-                        startPosition = player.currentPosition
+                        startPosition = if (player.isReleased) progress.position else player.currentPosition
                         delta = Offset.Zero
                         mode = 0
                         fullscreenGestureDone = false

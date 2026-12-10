@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.content.edit
 import androidx.core.util.Consumer
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -98,8 +99,10 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
                 }
             }
             override fun onServiceDisconnected(name: ComponentName?) {
-                session = null
-                connectionError = true
+                if (!disposed) {
+                    session = null
+                    connectionError = true
+                }
             }
         }
         val bound = runCatching { appContext.bindService(
@@ -202,6 +205,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         PlayerVideoFit.valueOf(preferences.getString("video_fit", PlayerVideoFit.Contain.name).orEmpty())
     }.getOrDefault(PlayerVideoFit.Contain)) }
     var speed by remember(session) { mutableFloatStateOf(session.player.playbackParameters.speed) }
+    var repeatMode by remember(session) { mutableIntStateOf(session.player.repeatMode) }
     var quality by remember(session) { mutableIntStateOf(
         session.player.trackSelectionParameters.maxVideoHeight.takeUnless { it == Int.MAX_VALUE } ?: 0) }
     val resumePosition = remember(videoId) { if (session.isLive) 0L else preferences.getLong(videoId, 0L).coerceAtLeast(0L) }
@@ -492,6 +496,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                 }
             }
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { videoGeometry = videoSize }
+            override fun onRepeatModeChanged(newRepeatMode: Int) { repeatMode = newRepeatMode }
             override fun onPlayerError(failure: PlaybackException) {
                 commentPlayback?.abandon()
                 buffering = false
@@ -559,7 +564,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     }
 
     fun pictureInPictureParams() = PictureInPictureParams.Builder()
-        .setAspectRatio(android.util.Rational(pictureInPictureNumerator(player.videoSize.width, player.videoSize.height, player.videoSize.pixelWidthHeightRatio), 10_000))
+        .setAspectRatio(android.util.Rational(pictureInPictureNumerator(videoGeometry.width, videoGeometry.height, videoGeometry.pixelWidthHeightRatio), 10_000))
         .apply {
             videoBounds?.takeUnless { it.isEmpty }?.let { setSourceRectHint(it) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setAutoEnterEnabled(false)
@@ -609,13 +614,15 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     fun changeSpeed(value: Float) {
         speed = value
         interaction.updateBaseSpeed(value)
-        preferences.edit().putFloat("speed", value).apply()
+        preferences.edit { putFloat("speed", value) }
     }
     fun changeQuality(height: Int) {
         qualityPreferences.height = height
         quality = height
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setMaxVideoSize(Int.MAX_VALUE, if (height == 0) Int.MAX_VALUE else height).build()
+        if (!player.isReleased) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(Int.MAX_VALUE, if (height == 0) Int.MAX_VALUE else height).build()
+        }
     }
 
     PlayerSurface(
@@ -711,7 +718,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                         PlayerSettingRow("画面比例", fit.label, NicoSymbol.Tune) { panel = PlayerPanel.Fit }
                         PlayerSettingRow("弹幕设置", if (danmaku.enabled) "已开启" else "已关闭", NicoSymbol.Comment) { panel = PlayerPanel.Danmaku }
                         PlayerSettingRow("定时暂停", if (sleepMinutes == 0) "关闭" else "$sleepMinutes 分钟", NicoSymbol.History) { panel = PlayerPanel.Timer }
-                        if (!isLive) PlayerSettingRow("播放顺序", if (player.repeatMode == Player.REPEAT_MODE_ONE) "单曲循环" else "播完暂停", NicoSymbol.Refresh) { panel = PlayerPanel.Repeat }
+                        if (!isLive) PlayerSettingRow("播放顺序", if (repeatMode == Player.REPEAT_MODE_ONE) "单曲循环" else "播完暂停", NicoSymbol.Refresh) { panel = PlayerPanel.Repeat }
                     }
                     PlayerPanel.Quality -> {
                         Text("自动选择实际可用码率，指定分辨率作为上限。", style = MaterialTheme.typography.bodySmall)
@@ -728,7 +735,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                             trailingContent = { RadioButton(fit == value, null) },
                             modifier = Modifier.clickable {
                                 fit = value
-                                preferences.edit().putString("video_fit", value.name).apply()
+                                preferences.edit { putString("video_fit", value.name) }
                                 panel = null
                             })
                     }
@@ -748,8 +755,13 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                     }
                     PlayerPanel.Repeat -> listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE).forEach { mode ->
                         ListItem(headlineContent = { Text(if (mode == Player.REPEAT_MODE_ONE) "单曲循环" else "播完暂停") },
-                            trailingContent = { RadioButton(player.repeatMode == mode, null) },
-                            modifier = Modifier.clickable { player.repeatMode = mode; preferences.edit().putInt("repeat_mode", mode).apply(); panel = null })
+                            trailingContent = { RadioButton(repeatMode == mode, null) },
+                            modifier = Modifier.clickable {
+                                repeatMode = mode
+                                if (!player.isReleased) player.repeatMode = mode
+                                preferences.edit { putInt("repeat_mode", mode) }
+                                panel = null
+                            })
                     }
                     PlayerPanel.Speed -> Unit
                 }

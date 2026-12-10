@@ -37,6 +37,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,7 +63,7 @@ class AccountLoginActivity : ComponentActivity() {
     private var cookieCleanupRequested = false
     private var loading by mutableStateOf(true)
     private var error by mutableStateOf<String?>(null)
-    private var viewRevision by mutableStateOf(0)
+    private var viewRevision by mutableIntStateOf(0)
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {

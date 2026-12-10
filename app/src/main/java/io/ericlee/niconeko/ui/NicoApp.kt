@@ -55,6 +55,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
@@ -85,6 +86,8 @@ import io.ericlee.niconeko.data.player.PlaybackService
 import io.ericlee.niconeko.ui.theme.NicoTheme
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+private val SaveableJson = Json { ignoreUnknownKeys = true }
 
 private enum class Destination(val label: String, val symbol: NicoSymbol) {
     Home("首页", NicoSymbol.Home), Ranking("排行榜", NicoSymbol.Ranking),
@@ -163,7 +166,7 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
         val canAsk = !permissionPreferences.getBoolean("requested", false) ||
             (Build.VERSION.SDK_INT >= 33 && activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true)
         if (denied && canAsk) {
-            permissionPreferences.edit().putBoolean("requested", true).apply()
+            permissionPreferences.edit { putBoolean("requested", true) }
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             notificationSettingsLauncher.launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -196,11 +199,11 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
     val restoredVideoId = remember { PlaybackService.currentVideo.value?.id }
     var minimized by rememberSaveable { mutableStateOf(false) }
     var bottomNavigationHeight by remember { mutableIntStateOf(0) }
-    var selectedVideo by rememberSaveable { mutableStateOf(PlaybackService.currentVideo.value?.let { Json.encodeToString(it) }) }
-    val video = remember(selectedVideo) { selectedVideo?.let { Json.decodeFromString<Video>(it) } }
+    var selectedVideo by rememberSaveable { mutableStateOf(PlaybackService.currentVideo.value?.let { SaveableJson.encodeToString(it) }) }
+    val video = remember(selectedVideo) { selectedVideo?.let { runCatching { SaveableJson.decodeFromString<Video>(it) }.getOrNull() } }
     var selectedProfile by rememberSaveable { mutableStateOf<String?>(null) }
     var profileReturnVideoId by rememberSaveable { mutableStateOf<String?>(null) }
-    val profile = remember(selectedProfile) { selectedProfile?.let { Json.decodeFromString<Creator>(it) } }
+    val profile = remember(selectedProfile) { selectedProfile?.let { runCatching { SaveableJson.decodeFromString<Creator>(it) }.getOrNull() } }
     val mySubpage = destination == Destination.My && myPage != MyPage.Account
     val showNavigation = !searching && profile == null && !mySubpage
     val activeLibraryKind = when {

@@ -36,7 +36,7 @@ internal class PlayerProgressState(initialPosition: Long = 0L) {
 @Composable
 internal fun PlayerProgressBar(
     progress: PlayerProgressState,
-    scrubPosition: Long? = null,
+    scrubPosition: Long?,
     onScrub: (Long) -> Unit, onCommit: (Long) -> Unit, onCancel: () -> Unit,
     modifier: Modifier = Modifier, interactive: Boolean = true, enabled: Boolean = true,
 ) {

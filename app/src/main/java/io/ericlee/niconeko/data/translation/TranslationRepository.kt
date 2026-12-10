@@ -250,7 +250,7 @@ internal fun splitTranslationText(text: String, limit: Int = 1400): List<Transla
                 if (boundary >= limit / 2) end = boundary + 1
                 val url = URL_PATTERN.findAll(remaining).firstOrNull { it.range.first < end && it.range.last >= end }
                 if (url != null) end = if (url.range.first > 0) url.range.first else url.range.last + 1
-                if (end < remaining.length && remaining[end - 1].isHighSurrogate() && remaining[end].isLowSurrogate()) end--
+                if (end > 1 && end < remaining.length && remaining[end - 1].isHighSurrogate() && remaining[end].isLowSurrogate()) end--
             }
             val part = remaining.take(end)
             val trimmed = part.trimEnd()

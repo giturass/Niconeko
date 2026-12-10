@@ -151,4 +151,26 @@ class DanmakuLayoutTest {
         val layoutUnsorted = layoutDanmaku(unsorted, emptySet(), 1f, 800f, 4, 24f, { it.length * 12f })
         assertEquals(layoutSorted, layoutUnsorted)
     }
+
+    @Test fun `lowerBoundByPositionMs and upcoming selection include all duplicate timestamps at window start`() {
+        val layout = listOf(
+            LaidOutComment(5_000L, "前", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(8_000L, "一番目", 0xFFFFFF, 0, 50f, 0),
+            LaidOutComment(8_000L, "二番目", 0xFFFFFF, 1, 50f, 0),
+            LaidOutComment(8_000L, "三番目", 0xFFFFFF, 2, 50f, 0),
+            LaidOutComment(8_000L, "四番目", 0xFFFFFF, 3, 50f, 0),
+            LaidOutComment(12_000L, "後", 0xFFFFFF, 0, 50f, 0),
+        )
+        assertEquals(1, lowerBoundByPositionMs(layout, 8_000L))
+        assertEquals(1, lowerBoundByPositionMs(layout, 7_500L))
+        assertEquals(layout.size, lowerBoundByPositionMs(layout, 20_000L))
+        val selected = selectUpcomingCommentsForTranslation(
+            layout = layout,
+            positionMs = 10_000L,
+            windowBehindMs = 2_000L,
+            windowAheadMs = 5_000L,
+            maxCount = 10,
+        )
+        assertEquals(listOf("一番目", "二番目", "三番目", "四番目", "後"), selected)
+    }
 }

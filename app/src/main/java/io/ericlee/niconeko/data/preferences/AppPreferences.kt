@@ -5,6 +5,7 @@ import io.ericlee.niconeko.data.ThemeMode
 import io.ericlee.niconeko.data.translation.TranslationApiConfig
 
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,19 +32,19 @@ class AppPreferences(private val preferences: SharedPreferences) {
 
     init {
         // Retire the old device-only viewing list without reading or uploading it.
-        if (preferences.contains("history")) preferences.edit().remove("history").apply()
+        if (preferences.contains("history")) preferences.edit { remove("history") }
     }
 
     fun recordSearch(query: String) {
         val normalized = query.trim().take(200)
         if (normalized.isBlank()) return
         val next = (listOf(normalized) + mutableSearchHistory.value.filterNot { it == normalized }).take(20)
-        preferences.edit().putString("search_history", json.encodeToString(next)).apply()
+        preferences.edit { putString("search_history", json.encodeToString(next)) }
         mutableSearchHistory.value = next
     }
 
     fun clearSearchHistory() {
-        preferences.edit().remove("search_history").apply()
+        preferences.edit { remove("search_history") }
         mutableSearchHistory.value = emptyList()
     }
 
@@ -53,33 +54,33 @@ class AppPreferences(private val preferences: SharedPreferences) {
     }.getOrDefault(emptyList())
 
     fun setAutoTranslate(enabled: Boolean) {
-        preferences.edit().putBoolean("auto_translate", enabled).apply()
+        preferences.edit { putBoolean("auto_translate", enabled) }
         mutableSettings.value = mutableSettings.value.copy(autoTranslate = enabled)
     }
 
     fun setCompactCards(enabled: Boolean) {
-        preferences.edit().putBoolean("compact_cards", enabled).apply()
+        preferences.edit { putBoolean("compact_cards", enabled) }
         mutableSettings.value = mutableSettings.value.copy(compactCards = enabled)
     }
 
     fun setThemeMode(mode: ThemeMode) {
-        preferences.edit().putString("theme", mode.name).apply()
+        preferences.edit { putString("theme", mode.name) }
         mutableSettings.value = mutableSettings.value.copy(themeMode = mode)
     }
 
     fun setDynamicColor(enabled: Boolean) {
-        preferences.edit().putBoolean("dynamic_color", enabled).apply()
+        preferences.edit { putBoolean("dynamic_color", enabled) }
         mutableSettings.value = mutableSettings.value.copy(dynamicColor = enabled)
     }
 
     fun setTranslationApi(endpoint: String, apiKey: String) {
         val config = TranslationApiConfig(endpoint = endpoint.trim(), apiKey = apiKey.trim())
-        val editor = preferences.edit()
-        if (config.isCustomEndpoint) editor.putString(KEY_TRANSLATION_API_URL, config.normalizedEndpoint)
-        else editor.remove(KEY_TRANSLATION_API_URL)
-        if (config.hasApiKey) editor.putString(KEY_TRANSLATION_API_KEY, config.normalizedApiKey)
-        else editor.remove(KEY_TRANSLATION_API_KEY)
-        editor.apply()
+        preferences.edit {
+            if (config.isCustomEndpoint) putString(KEY_TRANSLATION_API_URL, config.normalizedEndpoint)
+            else remove(KEY_TRANSLATION_API_URL)
+            if (config.hasApiKey) putString(KEY_TRANSLATION_API_KEY, config.normalizedApiKey)
+            else remove(KEY_TRANSLATION_API_KEY)
+        }
         mutableSettings.value = mutableSettings.value.copy(translationApi = config)
     }
 

@@ -30,6 +30,7 @@ import okhttp3.CookieJar
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -120,8 +121,8 @@ class GuestPlaybackRepository internal constructor(
         checkStatus(access, authenticated)
         val contentUrl = (access["data"] as? JsonObject)?.text("contentUrl")
             ?: throw PlaybackUnavailable("未获取到播放地址")
-        val parsed = contentUrl.toHttpUrl()
-        if (!parsed.isHttps || !parsed.host.endsWith(".nicovideo.jp")) {
+        val parsed = contentUrl.toHttpUrlOrNull()
+        if (parsed == null || !parsed.isHttps || !parsed.host.endsWith(".nicovideo.jp")) {
             throw PlaybackUnavailable("播放服务返回了不受支持的地址")
         }
         val heights = (media["videos"] as? JsonArray).orEmpty().mapNotNull { item ->

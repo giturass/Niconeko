@@ -11,6 +11,7 @@ import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
 import android.os.SystemClock
+import androidx.core.content.edit
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -456,7 +457,7 @@ internal class PlaybackSession(
     fun savePosition() {
         if (isLive || closed || player.isReleased || player.mediaItemCount == 0) return
         val position = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition.coerceAtLeast(0L)
-        preferences.edit().putLong(videoId, position).apply()
+        preferences.edit { putLong(videoId, position) }
     }
 
     fun close() {
