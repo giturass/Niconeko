@@ -17,7 +17,7 @@ class CommentSendControllerTest {
     @Test fun `sending uses position captured when input opened despite playback or seek changes`() = runTest {
         val submitted = mutableListOf<Pair<String, Long>>()
         var playingPosition = 12345L
-        val controller = CommentSendController(this, post = { body, time ->
+        val controller = CommentSendController(this, post = { body, time, _ ->
             submitted += body to time
             comment(body, time)
         }, onPosted = {})
@@ -35,7 +35,7 @@ class CommentSendControllerTest {
         val response = CompletableDeferred<DanmakuComment>()
         val posted = mutableListOf<DanmakuComment>()
         var requests = 0
-        val controller = CommentSendController(this, post = { _, _ ->
+        val controller = CommentSendController(this, post = { _, _, _ ->
             requests++
             response.await()
         }, onPosted = posted::add)
@@ -71,7 +71,7 @@ class CommentSendControllerTest {
         var fail = true
         val attempts = mutableListOf<Pair<String, Long>>()
         val posted = mutableListOf<DanmakuComment>()
-        val controller = CommentSendController(this, post = { body, time ->
+        val controller = CommentSendController(this, post = { body, time, _ ->
             attempts += body to time
             if (fail) throw IOException("服务端禁止发送弹幕。")
             comment(body, time)
@@ -97,7 +97,7 @@ class CommentSendControllerTest {
     }
 
     @Test fun `missing service error message still leaves a visible failure without success`() = runTest {
-        val controller = CommentSendController(this, post = { _, _ -> throw IOException() }, onPosted = { fail("No confirmation") })
+        val controller = CommentSendController(this, post = { _, _, _ -> throw IOException() }, onPosted = { fail("No confirmation") })
         controller.open(0)
         controller.edit("你好")
         controller.send()
@@ -111,7 +111,7 @@ class CommentSendControllerTest {
     @Test fun `cancel rejects a late confirmation even when source ignores coroutine cancellation`() = runTest {
         val late = CompletableDeferred<DanmakuComment>()
         val posted = mutableListOf<DanmakuComment>()
-        val controller = CommentSendController(backgroundScope, post = { _, _ ->
+        val controller = CommentSendController(backgroundScope, post = { _, _, _ ->
             withContext(NonCancellable) { late.await() }
         }, onPosted = posted::add)
         controller.open(5000)
@@ -135,7 +135,7 @@ class CommentSendControllerTest {
         val posted = mutableListOf<DanmakuComment>()
         var requests = 0
         val submitted = mutableListOf<Pair<String, Long>>()
-        val controller = CommentSendController(backgroundScope, post = { body, time ->
+        val controller = CommentSendController(backgroundScope, post = { body, time, _ ->
             submitted += body to time
             if (++requests == 1) withContext(NonCancellable) { late.await() } else comment(body, time)
         }, onPosted = posted::add)
@@ -160,7 +160,7 @@ class CommentSendControllerTest {
 
     @Test fun `late failure from canceled request cannot overwrite a newly opened draft`() = runTest {
         val late = CompletableDeferred<Unit>()
-        val controller = CommentSendController(backgroundScope, post = { _, _ ->
+        val controller = CommentSendController(backgroundScope, post = { _, _, _ ->
             withContext(NonCancellable) { late.await() }
             throw IOException("旧请求失败")
         }, onPosted = { fail("No confirmation") })
@@ -182,7 +182,7 @@ class CommentSendControllerTest {
 
     @Test fun `closed or blank composers cannot send and reopening retains draft at new position`() = runTest {
         var requests = 0
-        val controller = CommentSendController(this, post = { body, time -> requests++; comment(body, time) }, onPosted = {})
+        val controller = CommentSendController(this, post = { body, time, _ -> requests++; comment(body, time) }, onPosted = {})
         controller.edit("已保存的草稿")
         controller.send()
         advanceUntilIdle()
@@ -198,6 +198,84 @@ class CommentSendControllerTest {
         controller.open(123000)
         assertEquals("保存草稿", controller.state.value.body)
         assertEquals(123000L, controller.state.value.positionMs)
+        controller.send()
+        advanceUntilIdle()
+        assertEquals(1, requests)
+    }
+
+    @Test fun `commands are captured with body and cannot change during the request`() = runTest {
+        val response = CompletableDeferred<DanmakuComment>()
+        var submitted: List<String>? = null
+        val controller = CommentSendController(this, post = { _, _, commands ->
+            submitted = commands
+            response.await()
+        }, onPosted = {})
+        controller.open(1000)
+        controller.edit("样式弹幕")
+        controller.editCommands("red ue big 184")
+        controller.send()
+        runCurrent()
+        controller.editCommands("blue shita small")
+        assertEquals("red ue big 184", controller.state.value.commands)
+        assertEquals(listOf("red", "ue", "big", "184"), submitted)
+        response.complete(comment("样式弹幕", 1000))
+        advanceUntilIdle()
+    }
+
+    @Test fun `invalid commands fail before sending and retain the original draft`() = runTest {
+        var requests = 0
+        val controller = CommentSendController(this, post = { body, time, _ ->
+            requests++
+            comment(body, time)
+        }, onPosted = {})
+        controller.open(9000)
+        controller.edit("保留正文")
+        controller.editCommands("not_a_supported_command")
+        controller.send()
+        advanceUntilIdle()
+        assertEquals(0, requests)
+        assertTrue(controller.state.value.open)
+        assertEquals("保留正文", controller.state.value.body)
+        assertFalse(controller.state.value.error.isNullOrBlank())
+        controller.editCommands("184")
+        controller.send()
+        advanceUntilIdle()
+        assertEquals(1, requests)
+    }
+
+    @Test fun `a live acknowledgement shows success without inventing a local comment`() = runTest {
+        val response = CompletableDeferred<Unit>()
+        val posted = mutableListOf<DanmakuComment>()
+        val controller = CommentSendController(this, post = { _, _, _ ->
+            response.await()
+            null
+        }, onPosted = posted::add)
+        controller.open(5000)
+        controller.edit("直播评论")
+        controller.send()
+        runCurrent()
+        assertTrue(controller.state.value.sending)
+        assertNull(controller.state.value.notice)
+        response.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(posted.isEmpty())
+        assertFalse(controller.state.value.open)
+        assertEquals("弹幕已发送", controller.state.value.notice)
+    }
+
+    @Test fun `input limit counts unicode code points before requesting a post key`() = runTest {
+        var requests = 0
+        val controller = CommentSendController(this, post = { body, time, _ ->
+            requests++
+            comment(body, time)
+        }, onPosted = {})
+        controller.open(1000)
+        controller.edit("😀".repeat(76))
+        controller.send()
+        advanceUntilIdle()
+        assertEquals(0, requests)
+        assertFalse(controller.state.value.error.isNullOrBlank())
+        controller.edit("😀".repeat(75))
         controller.send()
         advanceUntilIdle()
         assertEquals(1, requests)

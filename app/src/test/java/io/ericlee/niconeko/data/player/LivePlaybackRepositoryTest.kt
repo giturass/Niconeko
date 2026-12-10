@@ -96,7 +96,7 @@ class LivePlaybackRepositoryTest {
         }
     }
 
-    @Test fun `startWatching requests native abr hls with single cookie and no comment posting`() {
+    @Test fun `startWatching requests native abr hls with single cookie and authentic commentability`() {
         val message = Json.parseToJsonElement(liveStartWatchingMessage()).jsonObject
         assertEquals("startWatching", message["type"]!!.jsonPrimitive.content)
         val data = message["data"]!!.jsonObject
@@ -108,6 +108,8 @@ class LivePlaybackRepositoryTest {
         assertEquals("single_cookie", stream["accessRightMethod"]!!.jsonPrimitive.content)
         assertEquals("false", stream["chasePlay"]!!.jsonPrimitive.content)
         assertEquals("false", data["room"]!!.jsonObject["commentable"]!!.jsonPrimitive.content)
+        assertEquals("true", Json.parseToJsonElement(liveStartWatchingMessage(true)).jsonObject["data"]!!
+            .jsonObject["room"]!!.jsonObject["commentable"]!!.jsonPrimitive.content)
     }
 
     @Test fun `seat keepalive intervals are bounded and ping is recognized without a body`() {

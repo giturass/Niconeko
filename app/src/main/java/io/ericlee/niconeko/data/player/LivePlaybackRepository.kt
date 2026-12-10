@@ -3,6 +3,7 @@ package io.ericlee.niconeko.data.player
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
+import io.ericlee.niconeko.data.comments.LiveCommentSession
 import io.ericlee.niconeko.data.live.liveCreator
 import java.io.Closeable
 import java.io.IOException
@@ -97,6 +98,10 @@ class LivePlaybackRepository internal constructor(
     private var seatJob: Job? = null
     private var pending: CancellableContinuation<LiveStreamMessage>? = null
     private var latestStream: LiveStreamMessage? = null
+    private val commentSession = LiveCommentSession(client, scope, authenticated, send = { message ->
+        synchronized(lock) { !closed && socketOpened && socket?.send(message) == true }
+    })
+    val comments = commentSession.state
     private val lifetime = PlaybackSessionLifetime(closeLocal = {
         synchronized(lock) {
             closed = true
@@ -108,6 +113,7 @@ class LivePlaybackRepository internal constructor(
             socket?.cancel()
             socket = null
             latestStream = null
+            commentSession.close()
             cookies.close()
             scope.cancel()
         }
@@ -170,11 +176,12 @@ class LivePlaybackRepository internal constructor(
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (synchronized(lock) { if (closed) true else { socketOpened = true; false } }) { webSocket.cancel(); return }
-                if (!webSocket.send(liveStartWatchingMessage())) terminate(LivePlaybackException("直播连接未能开始，请重试。", retryable = true))
+                if (!webSocket.send(liveStartWatchingMessage(authenticated))) terminate(LivePlaybackException("直播连接未能开始，请重试。", retryable = true))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (synchronized(lock) { closed }) return
+                if (commentSession.onWatchMessage(text)) return
                 try {
                     when (val message = parseLiveWatchMessage(text, authenticated)) {
                         LivePingMessage -> {
@@ -290,6 +297,9 @@ class LivePlaybackRepository internal constructor(
 
     override fun close() = lifetime.close()
     internal suspend fun awaitClosed() = lifetime.awaitClosed()
+    suspend fun postComment(body: String, positionMs: Long, commands: List<String>) = commentSession.post(body, positionMs, commands)
+    fun commentPositionMs(): Long = commentSession.positionMs()
+    fun retryComments() = commentSession.retry()
 }
 
 internal class LiveWatchMetadata(val webSocketUrl: String, val title: String, val description: String,
@@ -301,7 +311,7 @@ internal class LiveSeatMessage(val intervalSeconds: Int) : LiveWatchMessage
 internal class LiveStreamMessage(val url: String, val qualities: List<String>, val cookies: List<Cookie>) : LiveWatchMessage
 internal class LiveTerminalMessage(val error: LivePlaybackException) : LiveWatchMessage
 
-internal fun liveStartWatchingMessage(): String = buildJsonObject {
+internal fun liveStartWatchingMessage(commentable: Boolean = false): String = buildJsonObject {
     put("type", "startWatching")
     put("data", buildJsonObject {
         put("reconnect", false)
@@ -309,7 +319,7 @@ internal fun liveStartWatchingMessage(): String = buildJsonObject {
             put("quality", "abr"); put("protocol", "hls"); put("latency", "high")
             put("chasePlay", false); put("accessRightMethod", "single_cookie")
         })
-        put("room", buildJsonObject { put("protocol", "webSocket"); put("commentable", false) })
+        put("room", buildJsonObject { put("protocol", "webSocket"); put("commentable", commentable) })
     })
 }.toString()
 

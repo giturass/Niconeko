@@ -4,6 +4,7 @@ import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -203,10 +204,110 @@ class CommentPostRepositoryTest {
         assertNull(error.cause)
     }
 
+    @Test fun `verified command input is preserved in the actual write and account restrictions are authoritative`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(key())
+            server.enqueue(ack())
+            val commands = parseCommentCommands("184 #AaBbCc UE big mincho")
+            val posted = repository(server).post("sm9", target, "正文不改写", 5000, commands)
+            assertEquals(commands, posted.commands)
+            server.takeRequest()
+            val payload = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals(commands, payload["commands"]?.jsonArray?.map { it.jsonPrimitive.content })
+            server.enqueue(key())
+            server.enqueue(json("""{"meta":{"status":403,"errorCode":"PREMIUM_ONLY"}}"""))
+            val error = runCatching { repository(server).post("sm9", target, "颜色受限", 0, listOf("red2")) }
+                .exceptionOrNull() as CommentPostException
+            assertTrue(error.message.orEmpty().contains("会员"))
+            assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test fun `unknown commands stop before credentials are requested`() = runBlocking {
+        MockWebServer().use { server ->
+            val error = runCatching { repository(server).post("sm9", target, "正文", 0, listOf("invented")) }
+                .exceptionOrNull() as CommentPostException
+            assertTrue(error.message.orEmpty().contains("不支持"))
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun `required official challenge is solved before the one confirmed post`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(challengeKey())
+            server.enqueue(ack())
+            var solvedSiteKey: String? = null
+            val source = CommentPostRepository({ "user_session_test" }, keyEndpoint = server.url("/v1/comment/keys/post"),
+                postEndpoint = server.url("/"), solveChallenge = { solvedSiteKey = it; "challenge-token" })
+            source.post("sm9", target, "验证后发送", 0)
+            assertEquals("0x_test-site-key", solvedSiteKey)
+            server.takeRequest()
+            val payload = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals("challenge-token", payload["challengeToken"]?.jsonPrimitive?.content)
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test fun `missing failed or invalid challenge cannot bypass the required verification`() = runBlocking {
+        for (solver in listOf<(suspend (String) -> String?)?>(null, { null }, { "" }, { throw IOException("secret") })) {
+            MockWebServer().use { server ->
+                server.enqueue(challengeKey())
+                val source = CommentPostRepository({ "user_session_test" }, keyEndpoint = server.url("/v1/comment/keys/post"),
+                    postEndpoint = server.url("/"), solveChallenge = solver)
+                val error = runCatching { source.post("sm9", target, "验证失败", 0) }.exceptionOrNull() as CommentPostException
+                assertTrue(error.message.orEmpty().contains("人机验证"))
+                assertFalse(error.message.orEmpty().contains("secret"))
+                assertEquals(1, server.requestCount)
+            }
+        }
+    }
+
+    @Test fun `unnecessary challenge is not shown and no token is added`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(key())
+            server.enqueue(ack())
+            val source = CommentPostRepository({ "user_session_test" }, keyEndpoint = server.url("/v1/comment/keys/post"),
+                postEndpoint = server.url("/"), solveChallenge = { error("must not be called") })
+            source.post("sm9", target, "无需验证", 0)
+            server.takeRequest()
+            val payload = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertFalse(payload.containsKey("challengeToken"))
+        }
+    }
+
+    @Test fun `identity change while a challenge is open prevents posting`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(challengeKey())
+            var cookie = "user_session_test"
+            val source = CommentPostRepository({ cookie }, keyEndpoint = server.url("/v1/comment/keys/post"),
+                postEndpoint = server.url("/"), solveChallenge = { cookie = "user_session_other"; "token" })
+            val error = runCatching { source.post("sm9", target, "旧账号", 0) }.exceptionOrNull() as CommentPostException
+            assertTrue(error.requiresLogin)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun `cancellation during a challenge discards the token without a write`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(challengeKey())
+            val opened = CompletableDeferred<Unit>()
+            val token = CompletableDeferred<String?>()
+            val source = CommentPostRepository({ "user_session_test" }, keyEndpoint = server.url("/v1/comment/keys/post"),
+                postEndpoint = server.url("/"), solveChallenge = { opened.complete(Unit); token.await() })
+            val task = launch { source.post("sm9", target, "取消验证", 0) }
+            opened.await()
+            task.cancelAndJoin()
+            token.complete("late-token")
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     private fun repository(server: MockWebServer, client: OkHttpClient = OkHttpClient()) = CommentPostRepository(
         { "user_session_test" }, client, server.url("/v1/comment/keys/post"), server.url("/"),
     )
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
     private fun key() = json("""{"meta":{"status":200},"data":{"postKey":"test-key"}}""")
+    private fun challengeKey() = json("""{"meta":{"status":200},"data":{"postKey":"test-key",
+        "challenge":{"isRequired":true,"siteKey":"0x_test-site-key"}}}""")
     private fun ack() = json("""{"meta":{"status":201},"data":{"id":"post-123","no":42}}""").setResponseCode(201)
 }

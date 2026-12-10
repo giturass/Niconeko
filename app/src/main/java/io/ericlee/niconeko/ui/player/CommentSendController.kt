@@ -1,6 +1,8 @@
 package io.ericlee.niconeko.ui.player
 
 import io.ericlee.niconeko.data.comments.DanmakuComment
+import io.ericlee.niconeko.data.comments.CommentPostRepository
+import io.ericlee.niconeko.data.comments.parseCommentCommands
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -12,16 +14,17 @@ import java.io.IOException
 data class CommentSendState(
     val open: Boolean = false,
     val body: String = "",
+    val commands: String = "184",
     val positionMs: Long = 0,
     val sending: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
 )
 
-/** Opening the composer captures its timestamp without changing playback or pause intent. */
+/** Owns drafts and request cancellation; the video-only pause is managed separately. */
 internal class CommentSendController(
     private val scope: CoroutineScope,
-    private val post: suspend (String, Long) -> DanmakuComment,
+    private val post: suspend (String, Long, List<String>) -> DanmakuComment?,
     private val onPosted: (DanmakuComment) -> Unit,
 ) {
     private val mutableState = MutableStateFlow(CommentSendState())
@@ -38,16 +41,30 @@ internal class CommentSendController(
         if (!state.value.sending) mutableState.value = state.value.copy(body = body, error = null)
     }
 
+    fun editCommands(commands: String) {
+        if (!state.value.sending) mutableState.value = state.value.copy(commands = commands, error = null)
+    }
+
+    fun showError(message: String) {
+        if (!state.value.sending) mutableState.value = state.value.copy(error = message)
+    }
+
     fun send() {
         val current = state.value
         if (!current.open || current.sending || current.body.isBlank()) return
+        if (current.body.codePointCount(0, current.body.length) > CommentPostRepository.MAX_BODY_CODE_POINTS) {
+            showError("弹幕最多可输入 ${CommentPostRepository.MAX_BODY_CODE_POINTS} 个字符。")
+            return
+        }
+        val commands = try { parseCommentCommands(current.commands) }
+        catch (error: IOException) { showError(error.message ?: "弹幕命令无效。"); return }
         val operation = ++generation
         mutableState.value = current.copy(sending = true, error = null, notice = null)
         job = scope.launch {
             try {
-                val comment = post(current.body, current.positionMs)
+                val comment = post(current.body, current.positionMs, commands)
                 if (operation == generation) {
-                    onPosted(comment)
+                    comment?.let(onPosted)
                     mutableState.value = state.value.copy(open = false, body = "", notice = "弹幕已发送")
                 }
             } catch (cancelled: CancellationException) { throw cancelled }

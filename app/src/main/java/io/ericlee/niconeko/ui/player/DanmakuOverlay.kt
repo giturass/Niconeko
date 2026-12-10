@@ -13,10 +13,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.ericlee.niconeko.data.comments.DanmakuComment
+import io.ericlee.niconeko.data.comments.commentCommandColor
+import io.ericlee.niconeko.data.comments.commentCommandFont
+import io.ericlee.niconeko.data.comments.commentCommandPosition
+import io.ericlee.niconeko.data.comments.commentCommandSizeScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlin.math.ceil
 
 data class DanmakuSettings(
     val enabled: Boolean = true,
@@ -58,6 +63,9 @@ internal data class LaidOutComment(
     val lane: Int,
     val width: Float,
     val fixed: Int,
+    val sizeScale: Float = 1f,
+    val laneSpan: Int = 1,
+    val font: Int = 0,
 )
 
 internal fun layoutDanmaku(
@@ -69,6 +77,7 @@ internal fun layoutDanmaku(
     textSize: Float,
     measureWidth: (String) -> Float,
     checkActive: () -> Unit = {},
+    measureStyledWidth: ((String, Float, Int) -> Float)? = null,
 ): List<LaidOutComment> {
     if (comments.isEmpty() || viewportWidth <= 0f || lanes <= 0) return emptyList()
     val densityThreshold = (density * 100).toInt()
@@ -90,21 +99,35 @@ internal fun layoutDanmaku(
             if (index and 63 == 0) checkActive()
             val comment = filtered[index]
             val text = if ('\n' in comment.body) comment.body.replace('\n', ' ') else comment.body
-            val measured = measureWidth(text)
-            val fixed = when { "ue" in comment.commands -> 1; "shita" in comment.commands -> 2; else -> 0 }
+            val sizeScale = commentCommandSizeScale(comment.commands)
+            val laneSpan = ceil(sizeScale).toInt().coerceIn(1, lanes)
+            val font = when (commentCommandFont(comment.commands)) {
+                "mincho" -> 1
+                "gothic" -> 2
+                else -> 0
+            }
+            val measured = measureStyledWidth?.invoke(text, sizeScale, font) ?: (measureWidth(text) * sizeScale)
+            val fixed = when (commentCommandPosition(comment.commands)) {
+                "ue" -> 1
+                "shita" -> 2
+                else -> 0
+            }
             val ends = when (fixed) { 1 -> topEnds; 2 -> bottomEnds; else -> laneEnds }
             var chosenLane = -1
-            for (laneIndex in 0 until lanes) {
-                val fits = if (fixed != 0) ends[laneIndex] <= comment.positionMs
-                else {
-                    val last = prior[laneIndex]
-                    if (last == null) true else {
-                        val elapsed = comment.positionMs - last.positionMs
-                        val previousSpeed = (viewportWidth + last.width) / 7000f
-                        val speed = (viewportWidth + measured) / 7000f
-                        val gap = previousSpeed * elapsed - last.width
-                        val remaining = (7000 - elapsed).coerceAtLeast(0)
-                        gap >= textSize && (speed <= previousSpeed || gap - (speed - previousSpeed) * remaining >= textSize)
+            for (laneIndex in 0..(lanes - laneSpan)) {
+                val fits = (laneIndex until laneIndex + laneSpan).all { occupiedLane ->
+                    if (fixed != 0) ends[occupiedLane] <= comment.positionMs
+                    else {
+                        val last = prior[occupiedLane]
+                        if (last == null) true else {
+                            val elapsed = comment.positionMs - last.positionMs
+                            val previousSpeed = (viewportWidth + last.width) / 7000f
+                            val speed = (viewportWidth + measured) / 7000f
+                            val gap = previousSpeed * elapsed - last.width
+                            val remaining = (7000 - elapsed).coerceAtLeast(0)
+                            val spacing = textSize * maxOf(sizeScale, last.sizeScale)
+                            gap >= spacing && (speed <= previousSpeed || gap - (speed - previousSpeed) * remaining >= spacing)
+                        }
                     }
                 }
                 if (fits) {
@@ -116,14 +139,19 @@ internal fun layoutDanmaku(
             val item = LaidOutComment(
                 positionMs = comment.positionMs,
                 text = text,
-                colorRgb = commentColor(comment.commands) and 0x00FFFFFF,
+                colorRgb = commentCommandColor(comment.commands) and 0x00FFFFFF,
                 lane = chosenLane,
                 width = measured,
                 fixed = fixed,
+                sizeScale = sizeScale,
+                laneSpan = laneSpan,
+                font = font,
             )
             add(item)
-            ends[chosenLane] = comment.positionMs + 4000
-            if (fixed == 0) prior[chosenLane] = item
+            for (occupiedLane in chosenLane until chosenLane + laneSpan) {
+                ends[occupiedLane] = comment.positionMs + 4000
+                if (fixed == 0) prior[occupiedLane] = item
+            }
         }
     }
 }
@@ -141,6 +169,11 @@ fun DanmakuOverlay(
     if (!settings.enabled) return
     val density = LocalDensity.current
     val textSize = with(density) { (18.sp * settings.textScale).toPx() }
+    val typefaces = remember {
+        listOf(android.graphics.Typeface.DEFAULT_BOLD,
+            android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD),
+            android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD))
+    }
     val paint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -176,6 +209,11 @@ fun DanmakuOverlay(
                     textSize = textSize,
                     measureWidth = { measuringPaint.measureText(it) },
                     checkActive = { coroutineContext.ensureActive() },
+                    measureStyledWidth = { text, scale, font ->
+                        measuringPaint.textSize = textSize * scale
+                        measuringPaint.typeface = typefaces[font]
+                        measuringPaint.measureText(text)
+                    },
                 )
             }
         }
@@ -196,7 +234,6 @@ fun DanmakuOverlay(
                 pausedPositionProvider()
             }
             val alphaMask = ((settings.opacity.coerceIn(0.1f, 1f) * 255).toInt() and 0xFF) shl 24
-            paint.textSize = textSize
             // Binary search skips the entire history on long videos.
             var first = layout.binarySearch { it.positionMs.compareTo(mediaPosition - 7000) }
             if (first < 0) first = -first - 1
@@ -209,20 +246,15 @@ fun DanmakuOverlay(
                 val x = if (item.fixed != 0) (size.width - item.width) / 2f else
                     size.width - (size.width + item.width) * (elapsed / 7000f)
                 val y = if (item.fixed == 2) size.height * settings.areaFraction - item.lane * laneHeight - 10f
-                    else (item.lane + 1) * laneHeight
+                    else (item.lane + item.laneSpan) * laneHeight
+                paint.textSize = textSize * item.sizeScale
+                paint.typeface = typefaces[item.font]
                 paint.color = alphaMask or item.colorRgb
                 nativeCanvas.drawText(item.text, x, y, paint)
             }
         }
     }
 }
-
-private val commentColors = mapOf("red" to 0xFFFF5555, "pink" to 0xFFFF80B5, "orange" to 0xFFFFB74D,
-        "yellow" to 0xFFFFFF55, "green" to 0xFF66EE66, "cyan" to 0xFF55FFFF,
-        "blue" to 0xFF6699FF, "purple" to 0xFFCC88FF, "white" to 0xFFFFFFFF)
-
-private fun commentColor(commands: List<String>): Int =
-    commands.firstNotNullOfOrNull { commentColors[it] }?.toInt() ?: 0xFFFFFFFF.toInt()
 
 @Composable
 fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit) {

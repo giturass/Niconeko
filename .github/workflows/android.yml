@@ -2,6 +2,8 @@ name: Android
 
 on:
   push:
+    branches-ignore:
+      - 'test/player-comments-20261210'
   pull_request:
   workflow_dispatch:
 

@@ -12,6 +12,10 @@ internal fun timelinePosition(x: Float, width: Float, duration: Long): Long {
 
 internal enum class PlayerTapZone { Left, Center, Right }
 
+/** Align the program's comment timeline with the delayed frame rendered by Media3. */
+internal fun liveDanmakuPosition(programPositionMs: Long, liveOffsetMs: Long): Long =
+    (programPositionMs.coerceAtLeast(0L) - liveOffsetMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+
 internal fun playerTapZone(x: Float, width: Float): PlayerTapZone = when {
     !x.isFinite() || !width.isFinite() || width <= 0f -> PlayerTapZone.Center
     x < width / 3f -> PlayerTapZone.Left
@@ -26,6 +30,7 @@ internal data class PlayerInteractionState(
     val scrubbing: Boolean = false,
     val scrubPosition: Long? = null,
     val boosting: Boolean = false,
+    val editingComment: Boolean = false,
 )
 
 internal class PlayerInteractionController(
@@ -44,6 +49,7 @@ internal class PlayerInteractionController(
 
     fun setControls(visible: Boolean) {
         if (closed) return
+        if (!visible && state.value.editingComment) return
         mutableState.value = mutableState.value.copy(controls = visible)
         hideTask?.cancel()
         if (visible) scheduleHide()
@@ -51,11 +57,18 @@ internal class PlayerInteractionController(
 
     fun toggleControls() = setControls(!state.value.controls)
 
+    fun setCommentEditing(editing: Boolean) {
+        if (closed || (editing && state.value.locked)) return
+        mutableState.value = mutableState.value.copy(editingComment = editing)
+        if (editing) setControls(true)
+        else if (state.value.controls) scheduleHide()
+    }
+
     fun setLocked(locked: Boolean) {
         if (closed) return
         endBoost()
         cancelScrub()
-        mutableState.value = mutableState.value.copy(locked = locked)
+        mutableState.value = mutableState.value.copy(locked = locked, editingComment = false)
         setControls(!locked)
     }
 
@@ -112,14 +125,14 @@ internal class PlayerInteractionController(
         if (closed) return
         endBoost()
         hideTask?.cancel()
-        mutableState.value = mutableState.value.copy(scrubbing = false, scrubPosition = null)
+        mutableState.value = mutableState.value.copy(scrubbing = false, scrubPosition = null, editingComment = false)
         closed = true
     }
 
     private fun scheduleHide() {
         hideTask?.cancel()
         hideTask = scope.launchHide {
-            if (!closed && !state.value.scrubbing) {
+            if (!closed && !state.value.scrubbing && !state.value.editingComment) {
                 mutableState.value = mutableState.value.copy(controls = false)
             }
         }

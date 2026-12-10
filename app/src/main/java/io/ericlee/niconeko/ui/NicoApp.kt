@@ -511,7 +511,6 @@ fun NicoApp(model: NicoViewModel = viewModel(), translationModel: TranslationVie
                         onExpand = { minimized = false },
                         onCloseMini = { PlaybackService.stopPlayback(context); selectedVideo = null; minimized = false },
                         onBack = { minimized = true },
-                        onHome = { minimized = true; navigate(Destination.Home) },
                         onToggleFavorite = { model.toggleFavorite(video) },
                         actionState = videoActions[video.id],
                         onToggleLike = { model.toggleLike(video) },

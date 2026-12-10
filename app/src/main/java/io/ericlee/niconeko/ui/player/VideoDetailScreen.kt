@@ -62,7 +62,6 @@ fun VideoDetailScreen(
     onToggleWatchLater: () -> Unit = {},
     sessionCookie: String? = null,
     retainExistingSession: Boolean = false,
-    onHome: () -> Unit = onBack,
     minimized: Boolean = false,
     onExpand: () -> Unit = {},
     onCloseMini: () -> Unit = {},
@@ -100,6 +99,8 @@ fun VideoDetailScreen(
     val showChinese = autoTranslate
     var detailsExpanded by rememberSaveable(video.id) { mutableStateOf(false) }
     var reload by remember(video.id) { mutableIntStateOf(PlaybackService.currentReloadToken(video.id)) }
+    val commentBridge = remember(video.id, reload, sessionCookie) { PlayerCommentBridge() }
+    var showingComments by rememberSaveable(video.id) { mutableStateOf(false) }
     var danmaku by rememberDanmakuSettings()
     val introductionScroll = rememberSaveable(video.id, saver = LazyListState.Saver) { LazyListState() }
     val titleState by remember(displayVideo.title, translationModel) {
@@ -142,7 +143,6 @@ fun VideoDetailScreen(
                         onToggleFullscreen = screenController::toggleFullscreen,
                         onExitFullscreen = screenController::exitFullscreen,
                         onPortraitVideoChanged = { portraitVideo = it },
-                        onHome = onHome,
                         sessionCookie = sessionCookie,
                         onLogin = onLogin,
                         onLiveMetadata = { title, descriptionText, provider, liveCreator ->
@@ -157,16 +157,34 @@ fun VideoDetailScreen(
                         videoTitle = displayedTitle,
                         danmaku = danmaku,
                         onDanmakuChange = { danmaku = it },
+                        commentBridge = commentBridge,
                         modifier = Modifier.fillMaxWidth().height(playerHeight),
                     )
                 }
                 if (!inPictureInPicture && !fullscreen && !mini) {
-                    Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
-                        contentAlignment = Alignment.CenterStart) {
-                        Text("简介", style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { showingComments = false },
+                            contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("简介", color = if (!showingComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { showingComments = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("评论", color = if (showingComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        FilledTonalButton(onClick = { commentBridge.actions?.openComposer?.invoke() },
+                            enabled = commentBridge.actions != null,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("发弹幕") }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    LazyColumn(
+                    if (showingComments) PlayerCommentList(
+                        comments = commentBridge.state.comments,
+                        loading = commentBridge.state.loading, error = commentBridge.state.error,
+                        onRefresh = { commentBridge.actions?.refresh?.invoke() }, isLive = video.isLive,
+                        onSeek = commentBridge.actions?.seek,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    ) else LazyColumn(
                         state = introductionScroll,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 24.dp),

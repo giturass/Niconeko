@@ -28,7 +28,7 @@ class DanmakuLayoutTest {
         // Sorted by positionMs
         assertEquals(1000L, layout[0].positionMs)
         assertEquals("hello world", layout[0].text)
-        assertEquals(0xFF5555, layout[0].colorRgb)
+        assertEquals(0xFF0000, layout[0].colorRgb)
         assertEquals(1500L, layout[1].positionMs)
         assertEquals("default white", layout[1].text)
         assertEquals(0xFFFFFF, layout[1].colorRgb)
@@ -70,5 +70,51 @@ class DanmakuLayoutTest {
         val sample = listOf(DanmakuComment("1", "hi", 1000L, emptyList()))
         assertTrue(layoutDanmaku(sample, emptySet(), 1f, 0f, 4, 24f, { 10f }).isEmpty())
         assertTrue(layoutDanmaku(sample, emptySet(), 1f, 800f, 0, 24f, { 10f }).isEmpty())
+    }
+
+    @Test fun `big comments reserve their full height and scale measured width`() {
+        val comments = listOf(
+            DanmakuComment("big", "big", 1000L, listOf("big")),
+            DanmakuComment("medium", "medium", 1000L, listOf("medium")),
+            DanmakuComment("overflow", "overflow", 1000L),
+        )
+        val layout = layoutDanmaku(comments, emptySet(), 1f, 800f, 3, 24f, { 120f })
+        assertEquals(2, layout.size)
+        assertEquals(2, layout[0].laneSpan)
+        assertEquals(195f, layout[0].width, 0.01f)
+        assertEquals(39f / 24f, layout[0].sizeScale, 0.01f)
+        assertEquals(2, layout[1].lane)
+        assertEquals(1, layout[1].laneSpan)
+    }
+
+    @Test fun `small fixed comments keep their own scaled width`() {
+        val comments = listOf(DanmakuComment("small", "small", 1000L, listOf("small", "shita")))
+        val item = layoutDanmaku(comments, emptySet(), 1f, 800f, 3, 24f, { 120f }).single()
+        assertEquals(75f, item.width, 0.01f)
+        assertEquals(15f / 24f, item.sizeScale, 0.01f)
+        assertEquals(1, item.laneSpan)
+        assertEquals(2, item.fixed)
+    }
+
+    @Test fun `font-specific width is used for layout and drawing style`() {
+        val comments = listOf(DanmakuComment("serif", "serif", 1000L, listOf("mincho", "big")))
+        var measuredFont = -1
+        var measuredScale = 0f
+        val item = layoutDanmaku(comments, emptySet(), 1f, 800f, 3, 24f, { fail("Base width was used"); 0f },
+            measureStyledWidth = { _, scale, font -> measuredScale = scale; measuredFont = font; 190f }).single()
+        assertEquals(1, measuredFont)
+        assertEquals(39f / 24f, measuredScale, 0.01f)
+        assertEquals(190f, item.width, 0.01f)
+        assertEquals(1, item.font)
+    }
+
+    @Test fun `received commands use first case-insensitive style in each group`() {
+        val comments = listOf(DanmakuComment("styled", "styled", 1000L,
+            listOf("UE", "shita", "SMALL", "big", "MINCHO", "gothic", "#123456", "red")))
+        val item = layoutDanmaku(comments, emptySet(), 1f, 800f, 3, 24f, { 120f }).single()
+        assertEquals(1, item.fixed)
+        assertEquals(15f / 24f, item.sizeScale, 0.01f)
+        assertEquals(1, item.font)
+        assertEquals(0x123456, item.colorRgb)
     }
 }

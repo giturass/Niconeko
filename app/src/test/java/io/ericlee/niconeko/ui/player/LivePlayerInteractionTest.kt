@@ -9,6 +9,13 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LivePlayerInteractionTest {
+    @Test fun `live comments follow the rendered frame offset within the program timeline`() {
+        assertEquals(115_000L, liveDanmakuPosition(120_000L, 5_000L))
+        assertEquals(120_000L, liveDanmakuPosition(120_000L, -1L))
+        assertEquals(0L, liveDanmakuPosition(1_000L, 5_000L))
+        assertEquals(0L, liveDanmakuPosition(-1L, 5_000L))
+        assertEquals(0L, liveDanmakuPosition(Long.MAX_VALUE, Long.MAX_VALUE))
+    }
     @Test fun `live refuses drag seeks and temporary boost without changing playback`() = runTest {
         val seeks = mutableListOf<Long>()
         val speeds = mutableListOf<Float>()

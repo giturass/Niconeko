@@ -63,7 +63,7 @@ Android 15 实际 Media3 长测定位到 AES-128 预加载分片与后来正式�
 
 ## 直播弹幕边界
 
-直播弹幕不能复用视频 nvcomment 的线程/时间轴。当前 NiconicoToolkit 使用 `messageServer.viewUri`、`vposBaseTime` 以及独立的 protobuf 消息流，旧版 `room.messageServer` WebSocket 也存在协议差异。首版直播播放不生成或移植视频弹幕，不发送真实评论；界面明确直播弹幕尚未接入。后续应单独验证消息流、节目时钟和断线续传，再提供原生渲染与发送。
+直播弹幕不能复用视频 nvcomment 的线程/时间轴。当前使用观看 WSS 返回的 `messageServer.viewUri`、`vposBaseTime` 和官方独立 protobuf 消息流读取近期与实时评论；发送使用同一观看 WSS 的 `postComment`，仅实际匹配且未受限的回执确认成功，真实消息流回显才加入列表。评论错误、取消和重试独立于 HLS 播放，协议、命令、节目时钟及验证边界见 [直播评论与弹幕协议](LIVE_COMMENTS_PROTOCOL.md)。旧版 `room.messageServer` WebSocket 和完整历史回溯未接入；没有有效账号完成真实发帖验收。
 
 ## 依据与实际验证
 

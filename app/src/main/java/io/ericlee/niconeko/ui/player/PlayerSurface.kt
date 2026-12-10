@@ -59,7 +59,6 @@ private val TopScrimBrush = Brush.verticalGradient(listOf(Color.Black.copy(alpha
 private val BottomScrimBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)))
 
 @androidx.annotation.OptIn(UnstableApi::class)
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlayerSurface(
     player: ExoPlayer,
@@ -74,7 +73,6 @@ internal fun PlayerSurface(
     speed: Float,
     title: String,
     fit: PlayerVideoFit,
-    onChangeFit: (PlayerVideoFit) -> Unit,
     fullscreen: Boolean,
     inPictureInPicture: Boolean,
     window: Window?,
@@ -83,7 +81,6 @@ internal fun PlayerSurface(
     onOpenSettings: () -> Unit,
     onToggleDanmaku: () -> Unit,
     onBack: () -> Unit,
-    onHome: () -> Unit,
     onPictureInPicture: (() -> Unit)?,
     onOpenSpeed: () -> Unit,
     onVideoBounds: (Rect) -> Unit,
@@ -92,7 +89,12 @@ internal fun PlayerSurface(
     onExpand: () -> Unit = {},
     onCloseMini: () -> Unit = {},
     isLive: Boolean = false,
-    onReturnToLive: () -> Unit = {},
+    commentState: CommentSendState,
+    onCommentBodyChange: (String) -> Unit,
+    onSendComment: () -> Unit,
+    onOpenCommentCommands: () -> Unit,
+    onCommentFocusChanged: (Boolean) -> Unit,
+    commentPositionProvider: (() -> Long)? = null,
 ) {
     val context = LocalContext.current
     val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
@@ -103,7 +105,6 @@ internal fun PlayerSurface(
     var dragging by remember { mutableStateOf(false) }
 
     var gestureHint by remember { mutableStateOf<String?>(null) }
-    var showFit by remember { mutableStateOf(false) }
     var playRequested by remember(player) { mutableStateOf(player.playWhenReady && player.playbackState != Player.STATE_ENDED) }
     var videoSize by remember(player) { mutableStateOf(player.videoSize) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -162,7 +163,6 @@ internal fun PlayerSurface(
             interaction.endBoost()
             interaction.cancelScrub()
             interaction.setLocked(false)
-            showFit = false
             gestureHint = null
             dragging = false
         }
@@ -204,12 +204,12 @@ internal fun PlayerSurface(
                 }, onRelease = { it.player = null },
             )
         }
-        if (!minimized && !isLive) DanmakuOverlay(
+        if (!minimized) DanmakuOverlay(
             comments = comments,
             isPlaying = playing,
             settings = danmaku,
             modifier = Modifier.fillMaxSize(),
-            positionProvider = { if (player.isReleased) progress.position else player.currentPosition },
+            positionProvider = commentPositionProvider ?: { if (player.isReleased) progress.position else player.currentPosition },
             pausedPositionProvider = { progress.position },
         )
         if (!inPictureInPicture && !minimized) Box(Modifier.fillMaxSize()
@@ -345,11 +345,8 @@ internal fun PlayerSurface(
                 PlayerAction(PlayerGlyph.Back, if (fullscreen) "退出全屏" else "返回", onBack, enabled = barsVisible)
                 if (fullscreen) Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
-                else {
-                    PlayerAction(PlayerGlyph.Home, "返回首页", onHome, enabled = barsVisible)
-                    Spacer(Modifier.weight(1f))
-                }
-                if (fullscreen && !isLive) {
+                else Spacer(Modifier.weight(1f))
+                if (fullscreen) {
                     PlayerAction(if (danmaku.enabled) PlayerGlyph.Comment else PlayerGlyph.CommentOff,
                         if (danmaku.enabled) "关闭弹幕" else "开启弹幕", onToggleDanmaku, enabled = barsVisible)
                 }
@@ -365,7 +362,8 @@ internal fun PlayerSurface(
             modifier = Modifier.align(Alignment.CenterStart).padding(16.dp)) {
             PlayerAction(PlayerGlyph.Unlock, "锁定屏幕", { interaction.setLocked(true) })
         }
-        AnimatedVisibility(visible = barsVisible, modifier = Modifier.align(Alignment.BottomCenter),
+        AnimatedVisibility(visible = barsVisible, modifier = Modifier.align(Alignment.BottomCenter)
+            .then(if (fullscreen) Modifier.imePadding() else Modifier),
             enter = fadeIn(tween(150)) + slideInVertically(tween(150)) { it },
             exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it }) {
             Column(Modifier.fillMaxWidth()
@@ -378,20 +376,25 @@ internal fun PlayerSurface(
                     onCancel = interaction::cancelScrub,
                     enabled = barsVisible,
                 )
+                if (fullscreen && !isLive) PlayerTimeLabel(progress, interactionState.scrubPosition)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     PlayerAction(if (playRequested) PlayerGlyph.Pause else PlayerGlyph.Play, if (playRequested) "暂停" else "播放", ::togglePlayback, enabled = barsVisible)
-                    if (isLive) Text("直播", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                    else PlayerTimeLabel(progress, interactionState.scrubPosition)
-                    Spacer(Modifier.weight(1f))
-                    if (isLive) TextButton(onClick = onReturnToLive, enabled = barsVisible,
-                        contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text("回到直播", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                    }
-                    TextButton(onClick = { showFit = true }, enabled = barsVisible, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text(fit.label, color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    if (fullscreen) FullscreenCommentInput(
+                        body = commentState.body, sending = commentState.sending,
+                        onBodyChange = onCommentBodyChange, onSend = onSendComment,
+                        onOpenCommands = onOpenCommentCommands, onFocusChanged = onCommentFocusChanged,
+                        enabled = barsVisible, modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    ) else {
+                        if (isLive) Text("直播", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        else PlayerTimeLabel(progress, interactionState.scrubPosition)
+                        Spacer(Modifier.weight(1f))
                     }
                     PlayerAction(if (fullscreen) PlayerGlyph.Collapse else PlayerGlyph.Fullscreen,
                         if (fullscreen) "退出全屏" else "全屏播放", onToggleFullscreen, enabled = barsVisible)
+                }
+                if (fullscreen) commentState.error?.let { message ->
+                    Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -408,7 +411,6 @@ internal fun PlayerSurface(
             }
             Row(Modifier.align(Alignment.TopStart).padding(horizontal = 8.dp)) {
                 PlayerAction(PlayerGlyph.Back, if (fullscreen) "退出全屏" else "返回", onBack)
-                if (!fullscreen) PlayerAction(PlayerGlyph.Home, "返回首页", onHome)
             }
         }
         if (minimized) {
@@ -434,15 +436,6 @@ internal fun PlayerSurface(
             )
         }
     }
-    if (showFit) AlertDialog(onDismissRequest = { showFit = false }, title = { Text("画面比例") },
-        text = {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                PlayerVideoFit.entries.forEach { value ->
-                    if (value == fit) Button(onClick = { onChangeFit(value); showFit = false }) { Text(value.label) }
-                    else FilledTonalButton(onClick = { onChangeFit(value); showFit = false }) { Text(value.label) }
-                }
-            }
-        }, confirmButton = { TextButton(onClick = { showFit = false }) { Text("关闭") } })
 }
 
 @Composable
@@ -487,7 +480,6 @@ private enum class PlayerGlyph(private val path: String) {
     Unlock("M6,10 L6,7 A6,6 0,0 1,17 4 L15.3,5 A4,4 0,0 0,8 7 L8,10 L20,10 L20,22 L4,22 L4,10 Z M11,14 L13,14 L13,18 L11,18 Z"),
     Back("M12,4 L4,12 L12,20 L13.4,18.6 L7.8,13 L21,13 L21,11 L7.8,11 L13.4,5.4 Z"),
     More("M10,5 A2,2 0,1 0,14 5 A2,2 0,1 0,10 5 M10,12 A2,2 0,1 0,14 12 A2,2 0,1 0,10 12 M10,19 A2,2 0,1 0,14 19 A2,2 0,1 0,10 19"),
-    Home("M12,3 L2,11 L4,11 L4,21 L10,21 L10,15 L14,15 L14,21 L20,21 L20,11 L22,11 Z"),
     PictureInPicture("M2,3 L22,3 L22,21 L2,21 Z M4,5 L4,19 L20,19 L20,5 Z M11,11 L18,11 L18,17 L11,17 Z"),
     Comment("M3,3 L21,3 L21,18 L8,18 L3,22 Z M6,7 L6,9 L18,9 L18,7 Z M6,12 L6,14 L15,14 L15,12 Z"),
     CommentOff("M2,1 L23,22 L21.6,23.4 L17,18 L8,18 L3,22 L3,5 L0.6,2.6 Z M6,8 L6,9 L7,9 Z M6,12 L6,14 L12,14 L10,12 Z M8,3 L21,3 L21,16 L19,14 L19,5 L10,5 Z"),

@@ -7,6 +7,7 @@ import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
@@ -56,6 +57,7 @@ class CommentPostRepository internal constructor(
     private val client: OkHttpClient = NetworkClient.shared,
     private val keyEndpoint: HttpUrl = "https://nvapi.nicovideo.jp/v1/comment/keys/post".toHttpUrl(),
     private val postEndpoint: HttpUrl? = null,
+    private val solveChallenge: (suspend (siteKey: String) -> String?)? = null,
 ) : CommentPostSource {
     override suspend fun post(
         videoId: String,
@@ -76,10 +78,9 @@ class CommentPostRepository internal constructor(
         if (commentBodyCodePointCount(body) > MAX_BODY_CODE_POINTS) throw CommentPostException("弹幕最多可输入 $MAX_BODY_CODE_POINTS 个字符。")
         if (body.any { it == '\u0000' || (it.code < 32 && it !in "\n\t") }) throw CommentPostException("弹幕含有不支持的字符。")
         if (positionMs !in 0..Int.MAX_VALUE.toLong()) throw CommentPostException("播放位置无效，请重新打开弹幕输入框。")
-        if (commands.size > 16 || commands.any { !COMMAND_PATTERN.matches(it) || it.length > 32 }) {
-            throw CommentPostException("弹幕样式无效，请重新选择。")
-        }
-        val style = (commands + if (target.is184Forced) listOf("184") else emptyList()).distinct()
+        val validatedCommands = try { validateCommentCommands(commands) }
+        catch (error: CommentCommandException) { throw CommentPostException(error.message ?: "弹幕命令无效。") }
+        val style = (validatedCommands + if (target.is184Forced) listOf("184") else emptyList()).distinct()
         val session = sessionCookie()?.takeIf { it.isNotBlank() }
             ?: throw CommentPostException("登录后即可发送弹幕。", requiresLogin = true)
         val requestClient = client.newBuilder().cookieJar(AccountCookieJar { session })
@@ -91,12 +92,27 @@ class CommentPostRepository internal constructor(
             ?: throw CommentPostException("未取得弹幕发送凭证，请重新登录或稍后重试。")
         currentCoroutineContext().ensureActive()
         if (sessionCookie() != session) throw CommentPostException("登录状态已变化，请重新打开弹幕输入框。", requiresLogin = true)
+        val challenge = keyData["challenge"] as? JsonObject
+        val challengeToken = if (challenge?.bool("isRequired") == true) {
+            val siteKey = challenge.text("siteKey")?.takeIf {
+                it.isNotBlank() && it.length <= 256 && it.all { char -> (char.isLetterOrDigit() && char.code < 128) || char in "_-" }
+            } ?: throw CommentPostException("弹幕发送的人机验证信息无效，请重新打开输入框。")
+            val solver = solveChallenge ?: throw CommentPostException("发送这条弹幕需要完成人机验证。")
+            val token = try { solver(siteKey) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { throw CommentPostException("人机验证未完成，请重试。") }
+            token?.takeIf { it.isNotBlank() && it.length <= 16384 }
+                ?: throw CommentPostException("人机验证未完成，请重试。")
+        } else null
+        currentCoroutineContext().ensureActive()
+        if (sessionCookie() != session) throw CommentPostException("登录状态已变化，请重新打开弹幕输入框。", requiresLogin = true)
         val payload = buildJsonObject {
             put("videoId", videoId)
             put("body", body)
             put("commands", JsonArray(style.map(::JsonPrimitive)))
             put("vposMs", positionMs)
             put("postKey", key)
+            if (challengeToken != null) put("challengeToken", challengeToken)
         }
         val postUrl = (postEndpoint ?: server).newBuilder().encodedPath("/v1/threads/${target.threadId}/comments")
             .query(null).fragment(null).build()
@@ -131,7 +147,13 @@ class CommentPostRepository internal constructor(
 
             override fun onResponse(call: Call, response: Response) {
                 try {
-                    val data = response.use { parseCommentPostResponse(it.code, it.body?.string().orEmpty()) }
+                    val data = response.use {
+                        val body = it.body ?: throw CommentPostException("弹幕服务没有返回内容。")
+                        if (body.contentLength() > MAX_RESPONSE_BYTES || body.source().request(MAX_RESPONSE_BYTES + 1)) {
+                            throw CommentPostException("弹幕服务返回数据过大，请稍后重试。")
+                        }
+                        parseCommentPostResponse(it.code, body.source().readUtf8())
+                    }
                     if (continuation.isActive) continuation.resume(data)
                 } catch (error: Exception) {
                     val safeError = error as? CommentPostException ?: CommentPostException(
@@ -147,8 +169,8 @@ class CommentPostRepository internal constructor(
     companion object {
         /** Client input bound; server-side account and content limits remain authoritative. */
         const val MAX_BODY_CODE_POINTS = 75
+        private const val MAX_RESPONSE_BYTES = 1024L * 1024
         private val VIDEO_ID_PATTERN = Regex("(?:sm|nm|so)?[0-9]+")
-        private val COMMAND_PATTERN = Regex("[A-Za-z0-9_#]+(?:[.][0-9]+)?")
     }
 }
 

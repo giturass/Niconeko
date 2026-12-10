@@ -528,3 +528,34 @@ APK：`app/build/outputs/apk/debug/app-debug.apk` 与同内容 `Niconeko-0.3.10-
 按要求删除设置“翻译”卡片下方“需要翻译的公开文本将发送至 Bilibili，译文可能存在误译。”说明。自动翻译开关、清除缓存、真实翻译网络与失败回退保持原实现，未新增测试。提交前在同一仓库外工具链执行 `./gradlew testDebugUnitTest lintDebug assembleDebug` 全部成功，耗时 4 分 19 秒；57 个套件、472 项单测通过，0 失败/错误/跳过；Lint 0 错误、27 条警告及 1 条提示，Debug APK 打包成功，`git diff --check` 通过。
 
 GitHub 的四项 Release 签名 Secret 名称已核对存在，Android 与 Release APK 工作流均为 active。此次将推送全部源码/测试/文档改动，推送触发 Android，并单独以 `create_release=false` 启动签名 Release APK 构建；远程结果以对应 Actions 运行页面为准，不把本机 Debug 构建称为 Release 签名成功。
+
+
+## 播放器控制栏收纳（2026-12-10）
+
+视频与直播的“画面比例”入口移入右上角更多播放设置菜单，保留六种模式、原 `playback/video_fit` 偏好与同一 PlayerView 的缩放行为；选中即应用并关闭面板，进入 PiP 或小窗会清空设置面板。移除直播“回到直播”按钮及专用回调，视频与直播正常控制栏和错误覆盖层的首页图标及专用导航回调一并移除。
+
+使用既有仓库外 Termux 工具链启动 `./gradlew testDebugUnitTest lintDebug assembleDebug`，随后按用户要求终止构建进程（退出码 143），不再启动 Debug APK 构建。停止前 Kotlin 编译、`testDebugUnitTest`、`packageDebug` 与 `assembleDebug` 已完成；57 个套件、472 项单测通过，0 失败/错误/跳过。Lint 分析尚未完成，不将此前报告视为本轮通过，也不声称三个任务全部成功。`git diff --check` 通过。
+
+本轮仅调整 UI 入口与状态归属，没有变更协议、分页或持久化格式，未新增纯 UI 实现镜像测试；未安装 APK 验证画面比例、全屏、错误态、PiP 或小窗，也未进行真机播放。
+
+
+## 视频评论、直播弹幕与发送布局（2026-12-10）
+
+详情增加真实评论页签。视频评论列表与屏幕弹幕共用官方 nvComment 线程，支持按评论时间跳转；读取限制 8 MiB 响应与 10000 条评论，检查 HTTP 与 meta 双成功、服务地址、线程结构、取消和实际账号限制。直播接入当前观看 WSS 返回的 messageServer、独立 protobuf view/segment 评论流与 postComment，使用真实 ID 去重、有界分段队列与缓存，评论失败和重试不替换 HLS 或播放器。
+
+非全屏发送入口位于简介同行右侧；横屏与竖屏全屏在播放器底部中间直接输入，包含命令和发送按钮，键盘使用 IME insets。颜色、位置、大小、字体、匿名和视频十六进制颜色来自已核对命令；未知命令显示错误，正文不翻译。字号、颜色、字体与大字占轨作用于原生 Canvas。需要挑战的视频发帖使用隔离 Turnstile 控件，取消、超时重试和旧 token 均有状态与资源边界，界面只显示必要标签、输入、选项及加载/错误。
+
+临时暂停控制器只为普通视频创建：打开输入时捕获原播放意图并暂停，取消或确认发送成功后恢复一次，原本暂停继续暂停，发送失败保留输入和暂停；退出全屏会关闭未结束的内联输入。切源、账号变化、后台、PiP、小窗、释放、播放结束或错误不意外恢复。直播打开、编辑、取消、成功或失败均不执行评论引起的暂停/恢复；投稿时重新取当前直播帧对应的节目时间，渲染按服务端校正时钟与 Media3 实际直播偏移同步，手动暂停时冻结。
+
+只读真实接口结果：sm9 的游客元信息与评论 HTTP/meta 均为 200，返回 3 个线程、1032 条评论；未登录 post key 为 401/UNAUTHORIZED。直播 lv351985007 完成观看 WSS 101、官方消息 view/segment 200，沿 next.at 取得含 1 条真实 chat 的 220 字节分段，Flushed 未转换为评论；另一节目也取得消息服务授权。没有携带有效个人账号或向服务端发送真实评论。
+
+本轮遵循用户要求仅运行单测与 Lint，不启动 APK 打包。没有安装新包或验收真实账号投稿、Turnstile、键盘、全屏、暂停恢复、PiP、小窗与真机播放；接口读取成功、模拟协议与行为测试、源码编译和设备验证分别记录。
+
+最终源码使用既有仓库外 Termux JDK 21 / SDK 37.1 / ARM64 aapt2 与依赖镜像运行 `./gradlew testDebugUnitTest lintDebug`，两个任务成功，耗时 3 分 16 秒。65 个套件、547 项单测通过，0 失败/错误/跳过；相较改动前新增 75 项，覆盖评论协议、命令、输入/取消与临时暂停、验证控件及直播读取/投稿状态边界。Kotlin/Java 编译通过，Lint 0 错误、31 条警告和 1 条提示，未禁用检查；首轮发现的生命周期状态观察错误已改用 `currentStateAsState` 修复。`git diff --check` 通过。
+
+独立审查修正了直播长时间输入后投稿使用旧时间、视频退出全屏遗留失败输入的问题；另新增三项直播回归，验证不匹配回执不释放未确认投稿槽位、成功轮询不抹分段 401、旧在途评论不清除较新错误及后续真实分段恢复。报告为 `app/build/reports/tests/testDebugUnitTest/index.html` 与 `app/build/reports/lint-results-debug.html`；未执行 `assembleDebug`，不将此前 APK 作为本轮产物。
+
+
+## 测试分支与远端 Release 构建（2026-12-10）
+
+按用户要求将播放器控制栏与评论相关修改提交到新分支 `test/player-comments-20261210` 并推送远端。Android 工作流仅为该分支增加 push 忽略项，避免推送后自动打包 Debug APK；main 和其他分支仍使用既有检查流程。随后以该分支触发 `Release APK` 工作流，`create_release=false`，运行 Lint、单测、R8/资源压缩、签名 Release APK 打包与 apksigner 验签，上传 APK 与 SHA256SUMS，不创建版本标签或发布正式 GitHub Release。远端执行结果以对应提交的 Actions 运行和产物为准。

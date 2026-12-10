@@ -14,6 +14,7 @@ import android.os.Build
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,12 +24,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -37,7 +40,7 @@ import androidx.media3.ui.PlayerView
 import io.ericlee.niconeko.data.comments.CommentRepository
 import io.ericlee.niconeko.data.comments.DanmakuComment
 import io.ericlee.niconeko.data.comments.CommentPostRepository
-import io.ericlee.niconeko.data.comments.commentBodyCodePointCount
+import io.ericlee.niconeko.data.comments.MAX_VIDEO_COMMENTS
 import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.player.PlaybackService
@@ -61,14 +64,15 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
     onLogin: () -> Unit = {},
     onLiveMetadata: (String, String, String, Creator?) -> Unit = { _, _, _, _ -> },
     videoTitle: String = "",
-    onBack: () -> Unit = {}, onHome: () -> Unit = onBack,
+    onBack: () -> Unit = {},
     fullscreen: Boolean, onToggleFullscreen: () -> Unit, onExitFullscreen: () -> Unit,
     onPortraitVideoChanged: (Boolean) -> Unit,
     danmaku: DanmakuSettings, onDanmakuChange: (DanmakuSettings) -> Unit,
     minimized: Boolean = false, onExpand: () -> Unit = {}, onCloseMini: () -> Unit = {},
     reloadToken: Int = 0,
     retainExistingSession: Boolean = false,
-    playbackVideo: Video = Video(videoId, videoTitle, "", countsKnown = false)) {
+    playbackVideo: Video = Video(videoId, videoTitle, "", countsKnown = false),
+    commentBridge: PlayerCommentBridge) {
     val context = LocalContext.current
     var session by remember(videoId, sessionCookie, reloadToken) { mutableStateOf<PlaybackSession?>(null) }
     var connectionError by remember(videoId, sessionCookie, reloadToken) { mutableStateOf(false) }
@@ -98,8 +102,17 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
         }
     }
     val currentSession = session
-    val commentPostRepository = remember(sessionCookie) { CommentPostRepository(sessionCookie = { sessionCookie }) }
+    val challengeController = remember(videoId, sessionCookie, reloadToken) { CommentChallengeController() }
+    DisposableEffect(challengeController) { onDispose { challengeController.cancel() } }
+    val commentPostRepository = remember(sessionCookie, challengeController) {
+        CommentPostRepository(sessionCookie = { sessionCookie }, solveChallenge = challengeController::solve)
+    }
     if (currentSession == null) {
+        SideEffect {
+            commentBridge.actions = null
+            commentBridge.state = PlayerCommentsState(loading = !connectionError,
+                error = if (connectionError) "播放服务连接失败" else null)
+        }
         Surface(modifier, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             if (minimized) Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!connectionError) CircularProgressIndicator(Modifier.size(24.dp))
@@ -123,9 +136,9 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
     LaunchedEffect(currentSession, videoTitle) { currentSession.updateTitle(videoTitle) }
     key(currentSession) {
         NativePlayerContent(videoId, onRetry, modifier, videoTitle,
-            onBack, onHome, fullscreen, onToggleFullscreen, onExitFullscreen,
+            onBack, fullscreen, onToggleFullscreen, onExitFullscreen,
             onPortraitVideoChanged, danmaku, onDanmakuChange,
-            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata)
+            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, commentBridge, challengeController)
     }
 }
 
@@ -134,7 +147,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
 @Composable
 private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: Modifier = Modifier,
     videoTitle: String = "",
-    onBack: () -> Unit = {}, onHome: () -> Unit = onBack,
+    onBack: () -> Unit = {},
     fullscreen: Boolean, onToggleFullscreen: () -> Unit, onExitFullscreen: () -> Unit,
     onPortraitVideoChanged: (Boolean) -> Unit,
     danmaku: DanmakuSettings, onDanmakuChange: (DanmakuSettings) -> Unit,
@@ -143,22 +156,30 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     commentPostRepository: CommentPostRepository,
     authenticated: Boolean,
     onLogin: () -> Unit,
-    onLiveMetadata: (String, String, String, Creator?) -> Unit) {
+    onLiveMetadata: (String, String, String, Creator?) -> Unit,
+    commentBridge: PlayerCommentBridge,
+    challengeController: CommentChallengeController) {
     val context = LocalContext.current
     val activity = context.activity()
+    val focusManager = LocalFocusManager.current
     val inPictureInPicture = rememberPictureInPictureMode()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateAsState()
     val repository = session.repository
     val loadState by session.loadState.collectAsState()
+    val challengeRequest by challengeController.request.collectAsState()
     val preferences = remember { context.getSharedPreferences("playback", Context.MODE_PRIVATE) }
     val qualityPreferences = remember(preferences) { PlaybackQualityPreferences(preferences) }
     val source = loadState.source
     val error = loadState.error
     var comments by remember(videoId) { mutableStateOf(emptyList<DanmakuComment>()) }
     var acknowledgedPosts by remember(videoId) { mutableStateOf(emptyList<DanmakuComment>()) }
-    var commentError by remember(videoId) { mutableStateOf(false) }
+    var commentError by remember(videoId) { mutableStateOf<String?>(null) }
+    var commentsLoading by remember(videoId) { mutableStateOf(true) }
     var commentReload by remember(videoId) { mutableIntStateOf(0) }
     var panel by remember { mutableStateOf<PlayerPanel?>(null) }
+    var showCommentDialog by remember { mutableStateOf(false) }
+    var composerFocused by remember { mutableStateOf(false) }
     var fit by remember { mutableStateOf(runCatching {
         PlayerVideoFit.valueOf(preferences.getString("video_fit", PlayerVideoFit.Contain.name).orEmpty())
     }.getOrDefault(PlayerVideoFit.Contain)) }
@@ -179,10 +200,39 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     val sleepMinutes = sleepTimer.minutes
     val player = session.player
     val isLive = session.isLive
+    val canResumeComments by rememberUpdatedState(!player.isReleased && !minimized && !inPictureInPicture &&
+        error == null && lifecycleState.isAtLeast(Lifecycle.State.STARTED) &&
+        player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED)
+    val commentPlayback = remember(player, isLive) {
+        if (isLive) null else CommentPlaybackController(
+            playWhenReady = { !player.isReleased && player.playWhenReady },
+            pause = { if (!player.isReleased) player.pause() },
+            play = { if (!player.isReleased) player.play() },
+            canResume = { canResumeComments && !player.isReleased &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE },
+        )
+    }
+    DisposableEffect(commentPlayback) { onDispose { commentPlayback?.abandon() } }
+    var previousSleepDeadline by remember(player) { mutableLongStateOf(0L) }
+    LaunchedEffect(sleepTimer) {
+        if (sleepTimer.minutes == 0 && previousSleepDeadline > 0L &&
+            android.os.SystemClock.elapsedRealtime() >= previousSleepDeadline) commentPlayback?.abandon()
+        previousSleepDeadline = sleepTimer.deadline
+    }
+    val liveComments by session.liveComments.collectAsState()
+    val displayedComments = if (isLive) liveComments.comments else comments
+    val displayedCommentError = if (isLive) liveComments.error else commentError
     val metadataCallback by rememberUpdatedState(onLiveMetadata)
     LaunchedEffect(source) {
         if (isLive && source != null) metadataCallback(source.title.orEmpty(), source.description.orEmpty(),
             source.providerName.orEmpty(), source.creator)
+    }
+
+    fun liveMediaPosition(): Long {
+        if (player.isReleased) return progress.position
+        val offset = player.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L } ?: 0L
+        return liveDanmakuPosition(session.liveCommentPositionMs(), offset)
     }
 
     // One view stays attached for inline, fullscreen and PiP; detach it before releasing Media3.
@@ -190,19 +240,44 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     val interactionScope = rememberCoroutineScope()
     val currentPostTarget by rememberUpdatedState(source?.commentPostTarget)
     val sender = remember(session, commentPostRepository) {
-        CommentSendController(interactionScope, post = { body, timestamp ->
-            val target = currentPostTarget ?: throw java.io.IOException("这个视频没有提供可发送的弹幕线程。")
-            commentPostRepository.post(videoId, target, body, timestamp)
+        CommentSendController(interactionScope, post = { body, timestamp, commands ->
+            if (isLive) {
+                session.postLiveComment(body, liveMediaPosition(), commands)
+                null
+            } else {
+                val target = currentPostTarget ?: throw java.io.IOException("这个视频没有提供可发送的弹幕线程。")
+                commentPostRepository.post(videoId, target, body, timestamp, commands)
+            }
         }, onPosted = { comment ->
             acknowledgedPosts = (acknowledgedPosts + comment).distinctBy { it.id }.takeLast(200)
-            comments = (comments + comment).distinctBy { it.id }.sortedBy { it.positionMs }
+            comments = (listOf(comment) + comments).distinctBy { it.id }.take(MAX_VIDEO_COMMENTS).sortedBy { it.positionMs }
         })
     }
     val sendState by sender.state.collectAsState()
+    BackHandler(fullscreen && sendState.open && !showCommentDialog && challengeRequest == null && !minimized && !inPictureInPicture) {
+        sender.cancel()
+        commentPlayback?.finish()
+        composerFocused = false
+        focusManager.clearFocus()
+    }
     DisposableEffect(sender) { onDispose { sender.cancel() } }
-    LaunchedEffect(source, minimized, inPictureInPicture) { sender.cancel() }
+    LaunchedEffect(source, minimized, inPictureInPicture) {
+        commentPlayback?.abandon()
+        challengeController.cancel()
+        sender.cancel()
+        showCommentDialog = false
+        composerFocused = false
+        focusManager.clearFocus()
+    }
     LaunchedEffect(sendState.notice) {
-        sendState.notice?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show(); sender.clearNotice() }
+        sendState.notice?.let {
+            if (!isLive) commentPlayback?.finish()
+            showCommentDialog = false
+            composerFocused = false
+            focusManager.clearFocus()
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            sender.clearNotice()
+        }
     }
     val interaction = remember(player) {
         PlayerInteractionController(interactionScope,
@@ -210,23 +285,87 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             setSpeed = { if (!player.isReleased) player.setPlaybackSpeed(it) }, initialSpeed = speed, isLive = isLive)
     }
     LaunchedEffect(speed) { interaction.updateBaseSpeed(speed) }
+    LaunchedEffect(showCommentDialog, composerFocused, sendState.sending, fullscreen) {
+        interaction.setCommentEditing(showCommentDialog || composerFocused || (fullscreen && sendState.sending))
+    }
+    LaunchedEffect(fullscreen) {
+        if (!fullscreen) {
+            if (sender.state.value.open && !showCommentDialog) {
+                sender.cancel()
+                challengeController.cancel()
+                if (!isLive) commentPlayback?.finish()
+            }
+            composerFocused = false
+            focusManager.clearFocus()
+        }
+    }
+
+    fun openComposer(dialog: Boolean) {
+        if (!authenticated) {
+            focusManager.clearFocus()
+            onLogin()
+            return
+        }
+        if (player.isReleased || error != null || player.playbackState == Player.STATE_IDLE) {
+            focusManager.clearFocus()
+            Toast.makeText(context, "播放尚未就绪", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!sender.state.value.open || (dialog && !fullscreen)) {
+            if (!isLive) commentPlayback?.open()
+            sender.open(if (isLive) liveMediaPosition() else player.currentPosition)
+        }
+        showCommentDialog = dialog
+    }
+    val currentOpenComposer by rememberUpdatedState<(Boolean) -> Unit>(::openComposer)
+    val currentRefresh by rememberUpdatedState<() -> Unit>({
+        if (isLive) session.retryLiveComments() else commentReload++
+    })
+    val currentSeek by rememberUpdatedState<(Long) -> Unit>({ position ->
+        if (!player.isReleased && !isLive) {
+            commentPlayback?.abandon()
+            sender.cancel()
+            showCommentDialog = false
+            composerFocused = false
+            focusManager.clearFocus()
+            interaction.cancelScrub()
+            val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+            player.seekTo(if (duration == null) position.coerceAtLeast(0) else position.coerceIn(0, duration))
+        }
+    })
+    DisposableEffect(session, commentBridge) {
+        val actions = PlayerCommentActions({ currentOpenComposer(true) }, { currentRefresh() },
+            if (isLive) null else { position -> currentSeek(position) })
+        commentBridge.actions = actions
+        onDispose { if (commentBridge.actions === actions) commentBridge.actions = null }
+    }
+    SideEffect {
+        commentBridge.state = PlayerCommentsState(displayedComments,
+            if (source == null) error == null else if (isLive) liveComments.loading else commentsLoading,
+            displayedCommentError ?: error?.takeIf { source == null })
+    }
 
     fun savePosition() { session.savePosition() }
 
     LaunchedEffect(source, commentReload) {
         val metadata = source?.takeUnless { isLive } ?: return@LaunchedEffect
-        commentError = false
+        commentError = null
+        commentsLoading = true
         try {
             val fetched = metadata.comments?.let { CommentRepository(repository.client).load(it) }.orEmpty()
-            comments = (fetched + acknowledgedPosts).distinctBy { it.id }.sortedBy { it.positionMs }
+            comments = (acknowledgedPosts + fetched).distinctBy { it.id }.take(MAX_VIDEO_COMMENTS).sortedBy { it.positionMs }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { commentError = true }
+        catch (failure: Exception) { commentError = (failure as? java.io.IOException)?.message ?: "评论加载失败" }
+        finally { commentsLoading = false }
     }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!isLive) commentPlayback?.onPlayWhenReadyChanged(playWhenReady)
             }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
@@ -235,7 +374,10 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                     progress.position = player.currentPosition.coerceAtLeast(0)
                     progress.bufferedPosition = player.bufferedPosition.coerceAtLeast(0)
                 }
-                if (state == Player.STATE_ENDED) interaction.onPlaybackEnded()
+                if (state == Player.STATE_ENDED) {
+                    commentPlayback?.abandon()
+                    interaction.onPlaybackEnded()
+                }
             }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 if (!isLive) {
@@ -249,6 +391,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             }
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { videoGeometry = videoSize }
             override fun onPlayerError(failure: PlaybackException) {
+                commentPlayback?.abandon()
                 buffering = false
             }
         }
@@ -263,7 +406,15 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     // An owner change only moves lifecycle observation; it cannot release a remembered player.
     DisposableEffect(player, lifecycle, sender) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) sender.cancel()
+            if (event == Lifecycle.Event.ON_STOP) {
+                commentPlayback?.abandon()
+                challengeController.cancel()
+                sender.cancel()
+                showCommentDialog = false
+                composerFocused = false
+                focusManager.clearFocus()
+                interaction.setCommentEditing(false)
+            }
             if (player.isReleased) return@LifecycleEventObserver
             if (event == Lifecycle.Event.ON_STOP) {
                 savePosition()
@@ -275,17 +426,19 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(player, progress, isLive, playing, buffering) {
-        if (isLive) return@LaunchedEffect
         while (!player.isReleased) {
-            progress.position = player.currentPosition.coerceAtLeast(0)
-            progress.bufferedPosition = player.bufferedPosition.coerceAtLeast(0)
-            progress.duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
+            if (isLive) progress.position = liveMediaPosition()
+            else {
+                progress.position = player.currentPosition.coerceAtLeast(0)
+                progress.bufferedPosition = player.bufferedPosition.coerceAtLeast(0)
+                progress.duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
+            }
             if (!playing && !buffering) break
             delay(100)
         }
     }
-    LaunchedEffect(minimized) {
-        if (minimized) {
+    LaunchedEffect(minimized, inPictureInPicture) {
+        if (minimized || inPictureInPicture) {
             panel = null
             interaction.endBoost()
             interaction.cancelScrub()
@@ -337,6 +490,13 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
 
     fun enterPictureInPicture() {
         panel = null
+        commentPlayback?.abandon()
+        challengeController.cancel()
+        sender.cancel()
+        showCommentDialog = false
+        composerFocused = false
+        focusManager.clearFocus()
+        interaction.setCommentEditing(false)
         interaction.endBoost()
         interaction.cancelScrub()
         if (fullscreen) videoBounds = null
@@ -358,46 +518,53 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     PlayerSurface(
         player = player, playerView = playerView, interaction = interaction,
         progress = progress, playing = playing, buffering = (buffering || loadState.reconnecting) && error == null,
-        error = error, comments = comments,
+        error = error, comments = displayedComments,
         danmaku = danmaku, speed = speed, fullscreen = fullscreen, inPictureInPicture = inPictureInPicture,
-        title = videoTitle, fit = fit, onChangeFit = { value ->
-            fit = value
-            preferences.edit().putString("video_fit", value.name).apply()
-        }, window = activity?.window, onRetry = onRetry,
+        title = videoTitle, fit = fit, window = activity?.window, onRetry = onRetry,
         onToggleFullscreen = onToggleFullscreen,
         onOpenSettings = { panel = PlayerPanel.More },
         onOpenSpeed = { panel = PlayerPanel.Speed },
         onToggleDanmaku = { onDanmakuChange(danmaku.copy(enabled = !danmaku.enabled)) },
-        onBack = onBack, onHome = onHome,
+        onBack = onBack,
         onPictureInPicture = if (supportsPictureInPicture) ({ enterPictureInPicture() }) else null,
         onVideoBounds = { if (!fullscreen) videoBounds = it }, modifier = modifier,
         minimized = minimized, onExpand = onExpand, onCloseMini = onCloseMini,
         isLive = isLive,
-        onReturnToLive = { if (!player.isReleased) player.seekToDefaultPosition() },
+        commentState = sendState,
+        onCommentBodyChange = { body ->
+            if (!sender.state.value.open) openComposer(false)
+            sender.edit(body)
+        },
+        onSendComment = {
+            if (!sender.state.value.open) openComposer(false)
+            sender.send()
+        },
+        onOpenCommentCommands = { openComposer(true) },
+        onCommentFocusChanged = { focused ->
+            if (focused) openComposer(false)
+            else if (!showCommentDialog && !sender.state.value.sending) {
+                sender.cancel()
+                if (!isLive) commentPlayback?.finish()
+            }
+            composerFocused = focused && sender.state.value.open
+        },
+        commentPositionProvider = if (isLive) ({ if (player.isReleased) progress.position else liveMediaPosition() }) else null,
     )
-    if (sendState.open && !minimized && !inPictureInPicture) {
-        val count = commentBodyCodePointCount(sendState.body)
-        AlertDialog(onDismissRequest = sender::cancel,
-            title = { Text("发送弹幕") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("匿名弹幕 · 发送到 ${formatCommentPosition(sendState.positionMs)}", style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(value = sendState.body, onValueChange = sender::edit,
-                        label = { Text("弹幕内容") }, enabled = !sendState.sending,
-                        minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth(),
-                        isError = count > CommentPostRepository.MAX_BODY_CODE_POINTS,
-                        supportingText = { Text("$count / ${CommentPostRepository.MAX_BODY_CODE_POINTS}") })
-                    if (sendState.sending) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    sendState.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                }
+    if (showCommentDialog && sendState.open && challengeRequest == null && !minimized && !inPictureInPicture) {
+        PlayerCommentDialog(
+            body = sendState.body, commands = sendState.commands, sending = sendState.sending,
+            error = sendState.error, isLive = isLive, onBodyChange = sender::edit,
+            onCommandsChange = sender::editCommands, onSend = sender::send,
+            onDismiss = {
+                sender.cancel()
+                challengeController.cancel()
+                showCommentDialog = false
+                if (!isLive) commentPlayback?.finish()
             },
-            confirmButton = { TextButton(onClick = sender::send,
-                enabled = !sendState.sending && sendState.body.isNotBlank() && count <= CommentPostRepository.MAX_BODY_CODE_POINTS) {
-                Text(if (sendState.sending) "发送中" else "发送")
-            } },
-            dismissButton = { TextButton(onClick = sender::cancel) { Text(if (sendState.sending) "取消请求" else "取消") } })
+        )
     }
-    if (!isLive && !minimized && panel == PlayerPanel.Speed) AlertDialog(onDismissRequest = { panel = null },
+    if (!minimized && !inPictureInPicture) CommentChallengeDialog(challengeController)
+    if (!isLive && !minimized && !inPictureInPicture && panel == PlayerPanel.Speed) AlertDialog(onDismissRequest = { panel = null },
         title = { Text("播放速度") }, text = {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 (1..8).map { it * 0.25f }.forEach { value ->
@@ -407,7 +574,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             }
         }, confirmButton = { TextButton(onClick = { changeSpeed(1f); panel = null }) { Text("默认速度") } },
         dismissButton = { TextButton(onClick = { panel = null }) { Text("取消") } })
-    else panel?.takeUnless { minimized }?.let { currentPanel ->
+    else panel?.takeUnless { minimized || inPictureInPicture }?.let { currentPanel ->
         ModalBottomSheet(onDismissRequest = { panel = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)) {
@@ -419,18 +586,11 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                 }
                 when (currentPanel) {
                     PlayerPanel.More -> {
-                        if (!isLive) PlayerSettingRow("发送弹幕", if (authenticated) "发送到当前播放位置" else "登录后发送", NicoSymbol.Comment) {
-                            panel = null
-                            if (!authenticated) onLogin()
-                            else if (source?.commentPostTarget == null || error != null || player.isReleased || player.playbackState == Player.STATE_IDLE) {
-                                Toast.makeText(context, "当前没有可发送的弹幕线程，请等待播放加载或重新打开视频。", Toast.LENGTH_SHORT).show()
-                            } else sender.open(player.currentPosition)
-                        }
                         PlayerSettingRow("选择画质", if (quality == 0) "自动" else "最高 ${quality}p", NicoSymbol.Tv) { panel = PlayerPanel.Quality }
-                        if (!isLive) PlayerSettingRow("弹幕设置", if (danmaku.enabled) "已开启" else "已关闭", NicoSymbol.Comment) { panel = PlayerPanel.Danmaku }
+                        PlayerSettingRow("画面比例", fit.label, NicoSymbol.Tune) { panel = PlayerPanel.Fit }
+                        PlayerSettingRow("弹幕设置", if (danmaku.enabled) "已开启" else "已关闭", NicoSymbol.Comment) { panel = PlayerPanel.Danmaku }
                         PlayerSettingRow("定时暂停", if (sleepMinutes == 0) "关闭" else "$sleepMinutes 分钟", NicoSymbol.History) { panel = PlayerPanel.Timer }
                         if (!isLive) PlayerSettingRow("播放顺序", if (player.repeatMode == Player.REPEAT_MODE_ONE) "单曲循环" else "播完暂停", NicoSymbol.Refresh) { panel = PlayerPanel.Repeat }
-                        if (isLive) Text("直播弹幕读取与发送暂未接入。", style = MaterialTheme.typography.bodySmall)
                     }
                     PlayerPanel.Quality -> {
                         Text("自动选择实际可用码率，指定分辨率作为上限。", style = MaterialTheme.typography.bodySmall)
@@ -442,10 +602,19 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                                 modifier = Modifier.clickable { changeQuality(height); panel = null })
                         }
                     }
+                    PlayerPanel.Fit -> PlayerVideoFit.entries.forEach { value ->
+                        ListItem(headlineContent = { Text(value.label) },
+                            trailingContent = { RadioButton(fit == value, null) },
+                            modifier = Modifier.clickable {
+                                fit = value
+                                preferences.edit().putString("video_fit", value.name).apply()
+                                panel = null
+                            })
+                    }
                     PlayerPanel.Danmaku -> {
-                        if (commentError) {
-                            Text("弹幕暂未加载成功，视频仍可继续播放", style = MaterialTheme.typography.bodySmall)
-                            if (source?.comments != null) TextButton(onClick = { commentReload++ }) { Text("重试加载弹幕") }
+                        displayedCommentError?.let { message ->
+                            Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { currentRefresh() }) { Text("重试") }
                         }
                         DanmakuSettingsPanel(danmaku, onDanmakuChange)
                     }
@@ -470,11 +639,6 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
 
 }
 
-private fun formatCommentPosition(positionMs: Long): String {
-    val seconds = positionMs / 1000
-    return "%d:%02d".format(Locale.ROOT, seconds / 60, seconds % 60)
-}
-
 private fun Context.activity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.activity()
@@ -497,7 +661,7 @@ internal fun rememberPictureInPictureMode(): Boolean {
 
 
 private enum class PlayerPanel(val label: String) {
-    More("播放设置"), Speed("播放速度"), Quality("选择画质"), Danmaku("弹幕设置"), Timer("定时暂停"), Repeat("播放顺序"),
+    More("播放设置"), Speed("播放速度"), Quality("选择画质"), Fit("画面比例"), Danmaku("弹幕设置"), Timer("定时暂停"), Repeat("播放顺序"),
 }
 
 @Composable

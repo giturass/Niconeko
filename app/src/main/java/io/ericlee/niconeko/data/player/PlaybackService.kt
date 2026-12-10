@@ -35,6 +35,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.ericlee.niconeko.MainActivity
 import io.ericlee.niconeko.R
 import io.ericlee.niconeko.data.Video
+import io.ericlee.niconeko.data.comments.LiveCommentsState
+import io.ericlee.niconeko.data.comments.LiveCommentException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -229,6 +231,9 @@ internal class PlaybackSession(
     private var prepared = false
     private var attemptedLiveSeat = false
     private var liveStateJob: Job? = null
+    private var liveCommentsJob: Job? = null
+    private val mutableLiveComments = MutableStateFlow(LiveCommentsState(loading = isLive))
+    val liveComments = mutableLiveComments.asStateFlow()
     private var installedLiveUrl: String? = null
     private val liveRecovery = if (isLive) LivePlaybackRecovery(scope, SystemClock::elapsedRealtime,
         connect = ::connectLive,
@@ -330,6 +335,12 @@ internal class PlaybackSession(
         attemptedLiveSeat = true
         val live = liveRepository ?: LivePlaybackRepository(sessionCookie = cookie).also { liveRepository = it }
         repository = LivePlaybackAdapter(live)
+        liveCommentsJob?.cancel()
+        liveCommentsJob = scope.launch {
+            live.comments.collect { next ->
+                if (!closed && liveRepository === live && recovery.isCurrent(generation)) mutableLiveComments.value = next
+            }
+        }
         try {
             val resolved = live.resolve(videoId)
             scope.ensureActive()
@@ -393,6 +404,9 @@ internal class PlaybackSession(
     private fun retireLiveSeat() {
         liveStateJob?.cancel()
         liveStateJob = null
+        liveCommentsJob?.cancel()
+        liveCommentsJob = null
+        mutableLiveComments.value = mutableLiveComments.value.copy(loading = true, connected = false)
         installedLiveUrl = null
         player.stop()
         liveRepository?.close()
@@ -409,6 +423,19 @@ internal class PlaybackSession(
                 item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setTitle(title).build()).build())
         }
     }
+
+    /** Uses the server's program clock; UI subtracts Media3's actual live offset for rendering. */
+    fun liveCommentPositionMs(): Long = liveRepository?.commentPositionMs() ?: 0L
+
+    suspend fun postLiveComment(body: String, positionMs: Long, commands: List<String>) {
+        if (closed || !isLive) throw LiveCommentException("直播评论连接已关闭。")
+        val live = liveRepository ?: throw LiveCommentException("直播正在重新连接，请稍后发送弹幕。")
+        live.postComment(body, positionMs, commands)
+        scope.ensureActive()
+        if (closed || liveRepository !== live) throw CancellationException()
+    }
+
+    fun retryLiveComments() { if (!closed && isLive) liveRepository?.retryComments() }
 
     fun setSleepTimer(minutes: Int) {
         timerJob?.cancel()

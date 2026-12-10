@@ -36,6 +36,42 @@ class PlayerInteractionTest {
         assertFalse(controller.state.value.controls)
     }
 
+    @Test fun `comment input keeps controls visible until focus is released`() = runTest {
+        val controller = PlayerInteractionController(backgroundScope, {}, {})
+        controller.setCommentEditing(true)
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue(controller.state.value.controls)
+        controller.toggleControls()
+        assertTrue(controller.state.value.controls)
+        controller.setCommentEditing(false)
+        runCurrent()
+        advanceTimeBy(2999)
+        assertTrue(controller.state.value.controls)
+        advanceTimeBy(1)
+        runCurrent()
+        assertFalse(controller.state.value.controls)
+    }
+
+    @Test fun `locking and releasing stop comment editing without playback commands`() = runTest {
+        val seeks = mutableListOf<Long>()
+        val speeds = mutableListOf<Float>()
+        val controller = PlayerInteractionController(backgroundScope, seeks::add, speeds::add)
+        controller.setCommentEditing(true)
+        controller.setLocked(true)
+        assertFalse(controller.state.value.editingComment)
+        assertFalse(controller.state.value.controls)
+        controller.setCommentEditing(true)
+        assertFalse(controller.state.value.editingComment)
+        controller.setLocked(false)
+        controller.setCommentEditing(true)
+        controller.close()
+        assertFalse(controller.state.value.editingComment)
+        assertTrue(seeks.isEmpty())
+        assertTrue(speeds.isEmpty())
+    }
+
     @Test fun `scrubbing defers hide and commits exactly once without playback commands`() = runTest {
         val seeks = mutableListOf<Long>()
         val speedChanges = mutableListOf<Float>()
