@@ -2,6 +2,7 @@ package io.ericlee.niconeko.ui.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,7 +29,6 @@ import io.ericlee.niconeko.data.comments.COMMENT_POSITION_COMMANDS
 import io.ericlee.niconeko.data.comments.COMMENT_SIZE_COMMANDS
 import io.ericlee.niconeko.data.comments.DanmakuComment
 import io.ericlee.niconeko.data.comments.commentBodyCodePointCount
-import io.ericlee.niconeko.ui.components.NicoIcon
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import java.time.Instant
 import java.time.ZoneId
@@ -47,11 +47,7 @@ internal fun PlayerCommentList(
 ) {
     val displayed = remember(comments, isLive) { if (isLive) comments.asReversed() else comments }
     Column(modifier) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.weight(1f))
-            if (loading) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
-            else IconButton(onClick = onRefresh) { NicoIcon(NicoSymbol.Refresh, "刷新评论") }
-        }
+        if (loading && displayed.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
@@ -60,7 +56,9 @@ internal fun PlayerCommentList(
             }
         }
         if (displayed.isEmpty()) {
-            if (!loading && error == null) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            if (loading) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            } else if (error == null) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Text("暂无评论", color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium)
             }
@@ -175,7 +173,9 @@ internal fun FullscreenCommentInput(
 ) {
     val active = enabled && !sending
     val canSend = active && body.isNotBlank() && commentBodyCodePointCount(body) <= CommentPostRepository.MAX_BODY_CODE_POINTS
-    Row(modifier.heightIn(min = 44.dp).background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(24.dp)),
+    Row(modifier.heightIn(min = 44.dp)
+        .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
+        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onOpenCommands, enabled = active, modifier = Modifier.size(40.dp)) {
             Icon(NicoSymbol.Tune.vector, "弹幕命令", tint = if (active) Color.White else Color.White.copy(alpha = 0.4f),

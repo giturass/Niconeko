@@ -24,7 +24,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
@@ -162,6 +164,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     val context = LocalContext.current
     val activity = context.activity()
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val inPictureInPicture = rememberPictureInPictureMode()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateAsState()
@@ -254,11 +257,32 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         })
     }
     val sendState by sender.state.collectAsState()
-    BackHandler(fullscreen && sendState.open && !showCommentDialog && challengeRequest == null && !minimized && !inPictureInPicture) {
+    fun cancelFullscreenComment() {
         sender.cancel()
-        commentPlayback?.finish()
+        challengeController.cancel()
+        if (!isLive) commentPlayback?.finish()
         composerFocused = false
         focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+    BackHandler(fullscreen && (sendState.open || composerFocused) && !showCommentDialog && challengeRequest == null && !minimized && !inPictureInPicture) {
+        cancelFullscreenComment()
+    }
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var imeWasVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(imeVisible, fullscreen, composerFocused, sendState.open, sendState.sending, showCommentDialog, challengeRequest) {
+        if (!fullscreen || showCommentDialog || challengeRequest != null) {
+            imeWasVisible = false
+            return@LaunchedEffect
+        }
+        if (imeVisible) {
+            if (composerFocused || sendState.open) imeWasVisible = true
+        } else if (imeWasVisible) {
+            imeWasVisible = false
+            if ((composerFocused || sendState.open) && !sendState.sending) {
+                cancelFullscreenComment()
+            }
+        }
     }
     DisposableEffect(sender) { onDispose { sender.cancel() } }
     LaunchedEffect(source, minimized, inPictureInPicture) {
@@ -548,6 +572,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             }
             composerFocused = focused && sender.state.value.open
         },
+        onCancelComment = ::cancelFullscreenComment,
         commentPositionProvider = if (isLive) ({ if (player.isReleased) progress.position else liveMediaPosition() }) else null,
     )
     if (showCommentDialog && sendState.open && challengeRequest == null && !minimized && !inPictureInPicture) {

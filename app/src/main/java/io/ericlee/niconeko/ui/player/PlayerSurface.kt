@@ -94,6 +94,7 @@ internal fun PlayerSurface(
     onSendComment: () -> Unit,
     onOpenCommentCommands: () -> Unit,
     onCommentFocusChanged: (Boolean) -> Unit,
+    onCancelComment: () -> Unit,
     commentPositionProvider: (() -> Long)? = null,
 ) {
     val context = LocalContext.current
@@ -112,6 +113,8 @@ internal fun PlayerSurface(
     val currentFullscreen by rememberUpdatedState(fullscreen)
     val toggleFullscreen by rememberUpdatedState(onToggleFullscreen)
     val currentDensity by rememberUpdatedState(screenDensity)
+    val commentActive by rememberUpdatedState(fullscreen && (commentState.open || interactionState.editingComment))
+    val cancelComment by rememberUpdatedState(onCancelComment)
     val originalBrightness = remember(window) { window?.attributes?.screenBrightness }
     fun togglePlayback() {
         if (player.isReleased) return
@@ -217,7 +220,10 @@ internal fun PlayerSurface(
                 contentDescription = if (locked) "播放器已锁定" else if (isLive)
                     "直播画面，双击播放暂停，中间纵滑全屏，左右纵滑调亮度音量" else
                     "视频画面，中间双击播放暂停，两侧双击快进退，长按两倍速，中间纵滑全屏，左右纵滑调亮度音量"
-                onClick(label = "显示播放控制") { interaction.toggleControls(); true }
+                onClick(label = if (commentActive) "取消发送弹幕" else "显示播放控制") {
+                    if (commentActive) cancelComment() else interaction.toggleControls()
+                    true
+                }
             }
             .pointerInput(player, locked) {
                 detectTapGestures(
@@ -226,10 +232,11 @@ internal fun PlayerSurface(
                             interaction.endBoost()
                         }
                     },
-                    onLongPress = { interaction.beginBoost() },
-                    onTap = { interaction.toggleControls() },
+                    onLongPress = { if (!commentActive) interaction.beginBoost() },
+                    onTap = { if (commentActive) cancelComment() else interaction.toggleControls() },
                     onDoubleTap = { offset ->
-                        if (!locked && !player.isReleased) {
+                        if (commentActive) cancelComment()
+                        else if (!locked && !player.isReleased) {
                             when (if (isLive) PlayerTapZone.Center else playerTapZone(offset.x, size.width.toFloat())) {
                                 PlayerTapZone.Left -> { player.seekBack(); gestureHint = "后退 10 秒" }
                                 PlayerTapZone.Right -> { player.seekForward(); gestureHint = "前进 10 秒" }
@@ -255,15 +262,15 @@ internal fun PlayerSurface(
                         mode = 0
                         fullscreenGestureDone = false
                         previousVerticalDelta = 0f
-                        if (!locked) { dragging = true }
+                        if (!locked && !commentActive) { dragging = true }
                     },
                     onDragCancel = { interaction.cancelScrub(); dragging = false; gestureHint = null },
                     onDragEnd = {
-                        if (!locked && mode == 1) interaction.state.value.scrubPosition?.let(interaction::finishScrub)
+                        if (!locked && !commentActive && mode == 1) interaction.state.value.scrubPosition?.let(interaction::finishScrub)
                         dragging = false
                     },
                     onDrag = { change, amount ->
-                        if (!locked) {
+                        if (!locked && !commentActive) {
                             change.consume()
                             delta += amount
                             if (mode == 0) {
@@ -379,12 +386,14 @@ internal fun PlayerSurface(
                 if (fullscreen && !isLive) PlayerTimeLabel(progress, interactionState.scrubPosition)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     PlayerAction(if (playRequested) PlayerGlyph.Pause else PlayerGlyph.Play, if (playRequested) "暂停" else "播放", ::togglePlayback, enabled = barsVisible)
-                    if (fullscreen) FullscreenCommentInput(
-                        body = commentState.body, sending = commentState.sending,
-                        onBodyChange = onCommentBodyChange, onSend = onSendComment,
-                        onOpenCommands = onOpenCommentCommands, onFocusChanged = onCommentFocusChanged,
-                        enabled = barsVisible, modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                    ) else {
+                    if (fullscreen) Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                        FullscreenCommentInput(
+                            body = commentState.body, sending = commentState.sending,
+                            onBodyChange = onCommentBodyChange, onSend = onSendComment,
+                            onOpenCommands = onOpenCommentCommands, onFocusChanged = onCommentFocusChanged,
+                            enabled = barsVisible, modifier = Modifier.fillMaxWidth(0.75f),
+                        )
+                    } else {
                         if (isLive) Text("直播", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         else PlayerTimeLabel(progress, interactionState.scrubPosition)
                         Spacer(Modifier.weight(1f))
