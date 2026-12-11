@@ -17,10 +17,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import io.ericlee.niconeko.data.account.AccountSocialState
@@ -81,7 +83,8 @@ internal fun AccountCard(
     val profile = state.profile
     val signedIn = state.hasSession
     val colors = MaterialTheme.colorScheme
-    val cardShape = RoundedCornerShape(32.dp)
+    val dark = colors.background.luminance() < 0.5f
+    val cardShape = RoundedCornerShape(28.dp)
     val heroGradient = Brush.verticalGradient(
         colors = listOf(
             colors.primaryContainer.copy(alpha = 0.55f),
@@ -90,245 +93,246 @@ internal fun AccountCard(
     )
     val ornamentColor = colors.primary.copy(alpha = 0.08f)
 
-    Surface(
-        shape = cardShape,
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.65f)),
-    ) {
-        Box(
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val targetHeight = (maxWidth * 2f / 3f).coerceAtMost(236.dp)
+        val hasExtraBanner = state.loading || state.error != null || social.error != null
+
+        Surface(
+            shape = cardShape,
+            color = colors.surfaceContainerLow,
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.65f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(cardShape)
-                .background(heroGradient)
-                .drawBehind {
-                    val radius = 64.dp.toPx()
-                    val path = buildCookiePath(
-                        cx = size.width - 18.dp.toPx(),
-                        cy = 18.dp.toPx(),
-                        radius = radius,
-                        lobes = 9,
-                        amplitude = 0.14f,
-                    )
-                    drawPath(path = path, color = ornamentColor)
-                },
+                .then(if (signedIn) Modifier.heightIn(min = targetHeight) else Modifier),
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    ExpressiveAccountAvatar(
-                        avatarUrl = profile?.avatarUrl,
-                        signedIn = signedIn,
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = if (signedIn) profile?.nickname ?: "已登录" else "未登录",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                    .then(if (signedIn) Modifier.heightIn(min = targetHeight) else Modifier)
+                    .clip(cardShape)
+                    .background(heroGradient)
+                    .drawBehind {
+                        val radius = 56.dp.toPx()
+                        val path = buildCookiePath(
+                            cx = size.width - 14.dp.toPx(),
+                            cy = 14.dp.toPx(),
+                            radius = radius,
+                            lobes = 9,
+                            amplitude = 0.14f,
                         )
-                        if (signedIn && profile != null) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = colors.surfaceContainerHigh,
-                                    contentColor = colors.onSurfaceVariant,
-                                ) {
-                                    Text(
-                                        text = "UID ${profile.userId}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
-                                if (profile.isPremium) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = colors.tertiaryContainer,
-                                        contentColor = colors.onTertiaryContainer,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            NicoIcon(NicoSymbol.Spark, modifier = Modifier.size(13.dp))
-                                            Text(
-                                                text = "高级会员",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        } else if (!signedIn) {
+                        drawPath(path = path, color = ornamentColor)
+                    },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (signedIn && !hasExtraBanner) Modifier.heightIn(min = targetHeight) else Modifier)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = if (signedIn && !hasExtraBanner) {
+                        Arrangement.SpaceBetween
+                    } else {
+                        Arrangement.spacedBy(10.dp)
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        ExpressiveAccountAvatar(
+                            avatarUrl = profile?.avatarUrl,
+                            signedIn = signedIn,
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
                             Text(
-                                text = "登录 Niconico 同步收藏、稍后再看与观看记录",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 2,
+                                text = if (signedIn) profile?.nickname ?: "已登录" else "未登录",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (signedIn && profile != null) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.surfaceContainerHigh,
+                                        contentColor = colors.onSurfaceVariant,
+                                    ) {
+                                        Text(
+                                            text = "UID ${profile.userId}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                    MembershipBadge(isPremium = profile.isPremium, dark = dark)
+                                }
+                            } else if (!signedIn) {
+                                Text(
+                                    text = "登录 Niconico 同步收藏、稍后再看与观看记录",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
-                }
 
-                if (state.loading) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape),
-                    )
-                }
-
-                state.error?.let { error ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.errorContainer.copy(alpha = 0.75f),
-                        contentColor = colors.onErrorContainer,
-                    ) {
-                        Text(
-                            text = error,
-                            style = MaterialTheme.typography.bodySmall,
+                    if (state.loading) {
+                        LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .clip(CircleShape),
                         )
                     }
-                }
 
-                social.error?.let { error ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.errorContainer.copy(alpha = 0.65f),
-                        contentColor = colors.onErrorContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    state.error?.let { error ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.errorContainer.copy(alpha = 0.75f),
+                            contentColor = colors.onErrorContainer,
                         ) {
                             Text(
                                 text = error,
-                                modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                             )
-                            TextButton(onClick = onRefreshSocial, enabled = !social.loading) {
-                                Text("重试")
+                        }
+                    }
+
+                    social.error?.let { error ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.errorContainer.copy(alpha = 0.65f),
+                            contentColor = colors.onErrorContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = error,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                TextButton(onClick = onRefreshSocial, enabled = !social.loading) {
+                                    Text("重试")
+                                }
                             }
                         }
                     }
-                }
 
-                if (signedIn) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        AccountMetricTile(
-                            count = social.counts?.followerCount,
-                            label = "粉丝",
-                            modifier = Modifier.weight(1f),
-                        )
-                        AccountMetricTile(
-                            count = social.counts?.followingCount,
-                            label = "关注",
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilledTonalButton(
-                            onClick = onLogin,
-                            enabled = !state.loading,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = colors.primaryContainer,
-                                contentColor = colors.onPrimaryContainer,
-                            ),
-                            contentPadding = AccountActionButtonPadding,
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .heightIn(min = 44.dp),
+                    if (signedIn) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            NicoIcon(NicoSymbol.SwitchAccount, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "切换账号",
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
+                            AccountMetricTile(
+                                count = social.counts?.followerCount,
+                                label = "粉丝",
+                                modifier = Modifier.weight(1f),
+                            )
+                            AccountMetricTile(
+                                count = social.counts?.followingCount,
+                                label = "关注",
+                                modifier = Modifier.weight(1f),
                             )
                         }
-                        OutlinedButton(
-                            onClick = onLogout,
-                            enabled = !state.loading,
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, colors.outlineVariant),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = colors.surface.copy(alpha = 0.45f),
-                                contentColor = colors.onSurfaceVariant,
-                            ),
-                            contentPadding = AccountActionButtonPadding,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 44.dp),
-                        ) {
-                            NicoIcon(NicoSymbol.Logout, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "退出登录",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+
+                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onLogin,
+                                    enabled = !state.loading,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = colors.primaryContainer,
+                                        contentColor = colors.onPrimaryContainer,
+                                    ),
+                                    contentPadding = AccountActionButtonPadding,
+                                    modifier = Modifier
+                                        .weight(1.35f)
+                                        .height(40.dp),
+                                ) {
+                                    NicoIcon(NicoSymbol.SwitchAccount, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "切换账号",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onLogout,
+                                    enabled = !state.loading,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, colors.outlineVariant),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = colors.surface.copy(alpha = 0.45f),
+                                        contentColor = colors.onSurfaceVariant,
+                                    ),
+                                    contentPadding = AccountActionButtonPadding,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp),
+                                ) {
+                                    NicoIcon(NicoSymbol.Logout, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "退出登录",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
-                    }
-                } else {
-                    val hasSaved = state.savedAccounts.isNotEmpty()
-                    Button(
-                        onClick = onLogin,
-                        enabled = !state.loading,
-                        shape = CircleShape,
-                        contentPadding = AccountActionButtonPadding,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 46.dp),
-                    ) {
-                        NicoIcon(
-                            symbol = if (hasSaved) NicoSymbol.SwitchAccount else NicoSymbol.Login,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (hasSaved) "切换账号" else "登录账号",
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                    } else {
+                        val hasSaved = state.savedAccounts.isNotEmpty()
+                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                            Button(
+                                onClick = onLogin,
+                                enabled = !state.loading,
+                                shape = CircleShape,
+                                contentPadding = AccountActionButtonPadding,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(42.dp),
+                            ) {
+                                NicoIcon(
+                                    symbol = if (hasSaved) NicoSymbol.SwitchAccount else NicoSymbol.Login,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (hasSaved) "切换账号" else "登录账号",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -336,7 +340,57 @@ internal fun AccountCard(
     }
 }
 
-private val AccountActionButtonPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+private val AccountActionButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+
+@Composable
+private fun MembershipBadge(isPremium: Boolean, dark: Boolean) {
+    val containerColor = when {
+        isPremium && dark -> Color(0xFF473507)
+        isPremium -> Color(0xFFFFE6A3)
+        dark -> Color(0xFF183D27)
+        else -> Color(0xFFD4F1DC)
+    }
+    val contentColor = when {
+        isPremium && dark -> Color(0xFFFFDE82)
+        isPremium -> Color(0xFF5C3D00)
+        dark -> Color(0xFF9CE6B4)
+        else -> Color(0xFF14532D)
+    }
+    val borderColor = if (isPremium) {
+        Color(0xFFD6A429).copy(alpha = if (dark) 0.45f else 0.55f)
+    } else {
+        Color(0xFF4CAF6E).copy(alpha = 0.45f)
+    }
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(0.75.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (isPremium) {
+                NicoIcon(NicoSymbol.Crown, modifier = Modifier.size(12.dp))
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(contentColor),
+                )
+            }
+            Text(
+                text = if (isPremium) "高级会员" else "普通会员",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+    }
+}
 
 private val ExpressiveCookieShape = GenericShape { size, _ ->
     val radius = min(size.width, size.height) / 2f
@@ -377,13 +431,13 @@ private fun ExpressiveAccountAvatar(avatarUrl: String?, signedIn: Boolean) {
     if (signedIn) {
         Box(
             modifier = Modifier
-                .size(72.dp)
+                .size(58.dp)
                 .clip(ExpressiveCookieShape)
                 .background(colors.primary)
-                .padding(2.dp)
+                .padding(1.5.dp)
                 .clip(ExpressiveCookieShape)
                 .background(colors.surface)
-                .padding(2.dp)
+                .padding(1.5.dp)
                 .clip(ExpressiveCookieShape)
                 .background(colors.primaryContainer),
             contentAlignment = Alignment.Center,
@@ -391,7 +445,7 @@ private fun ExpressiveAccountAvatar(avatarUrl: String?, signedIn: Boolean) {
             NicoIcon(
                 symbol = NicoSymbol.Person,
                 tint = colors.onPrimaryContainer,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(24.dp),
             )
             avatarUrl?.takeIf(String::isNotBlank)?.let { url ->
                 AsyncImage(
@@ -410,10 +464,10 @@ private fun ExpressiveAccountAvatar(avatarUrl: String?, signedIn: Boolean) {
             color = colors.primaryContainer,
             contentColor = colors.primary,
             border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
-            modifier = Modifier.size(64.dp),
+            modifier = Modifier.size(52.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                NicoIcon(NicoSymbol.Person, modifier = Modifier.size(28.dp))
+                NicoIcon(NicoSymbol.Person, modifier = Modifier.size(24.dp))
             }
         }
     }
@@ -424,20 +478,20 @@ private fun AccountMetricTile(count: Long?, label: String, modifier: Modifier = 
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = colors.surfaceContainerLowest,
         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = count?.let(::compactCount) ?: "—",
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
