@@ -61,13 +61,15 @@ internal fun AccountAvatar(avatarUrl: String?, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun PageHeader(title: String, subtitle: String, onSearch: () -> Unit) {
+internal fun PageHeader(title: String, subtitle: String, onSearch: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        IconButton(onClick = onSearch) { NicoIcon(NicoSymbol.Search, "搜索") }
+        if (onSearch != null) {
+            IconButton(onClick = onSearch) { NicoIcon(NicoSymbol.Search, "搜索") }
+        }
     }
 }
 

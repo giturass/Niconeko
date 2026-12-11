@@ -1,29 +1,43 @@
 package io.ericlee.niconeko.ui.player
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ericlee.niconeko.data.comments.CommentPostRepository
 import io.ericlee.niconeko.data.comments.COMMENT_COLOR_COMMANDS
@@ -195,7 +209,7 @@ private fun CommentListItem(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun PlayerCommentDialog(
     body: String,
@@ -217,86 +231,296 @@ internal fun PlayerCommentDialog(
     val busy = sending || translating
     val count = commentBodyCodePointCount(body)
     val willAutoTranslate = translateBeforeSend && !alreadyTranslated && onTranslateToJapanese != null
-    val canSend = !busy && body.isNotBlank() && (willAutoTranslate || count <= CommentPostRepository.MAX_BODY_CODE_POINTS)
+    val isOverLimit = !willAutoTranslate && count > CommentPostRepository.MAX_BODY_CODE_POINTS
+    val canSend = !busy && body.isNotBlank() && !isOverLimit
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
-    AlertDialog(onDismissRequest = onDismiss,
-        title = { Text(if (isLive) "发送评论" else "发送弹幕") },
-        text = {
-            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(body, onBodyChange, Modifier.fillMaxWidth().focusRequester(focusRequester),
-                    label = { Text("内容") }, enabled = !busy, minLines = 2, maxLines = 4,
-                    isError = !willAutoTranslate && count > CommentPostRepository.MAX_BODY_CODE_POINTS,
-                    supportingText = {
-                        Text(
-                            if (originalBody != null && alreadyTranslated) "$count / ${CommentPostRepository.MAX_BODY_CODE_POINTS} · 已转为日语"
-                            else "$count / ${CommentPostRepository.MAX_BODY_CODE_POINTS}",
-                        )
-                    },
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .widthIn(max = 440.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (isLive) "发送评论" else "发送弹幕",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$count / ${CommentPostRepository.MAX_BODY_CODE_POINTS}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isOverLimit) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = onBodyChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                    label = { Text("内容") },
+                    enabled = !busy,
+                    minLines = 2,
+                    maxLines = 4,
+                    isError = isOverLimit,
+                    shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }))
-                if (onTranslateToJapanese != null) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+                )
+
+                OutlinedTextField(
+                    value = commands,
+                    onValueChange = onCommandsChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("命令") },
+                    enabled = !busy,
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+
+                CommentCommandChoices(
+                    commands = commands,
+                    sending = busy,
+                    onChange = onCommandsChange,
+                )
+
+                if (busy) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape),
+                    )
+                }
+
+                error?.let {
+                    Text(
+                        text = it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("取消")
+                    }
+                    Button(
+                        onClick = onSend,
+                        enabled = canSend,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = onTranslateToJapanese,
-                            enabled = !busy && body.isNotBlank(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        ) {
-                            Text(if (translating) "转换中…" else "转为日语")
-                        }
-                        if (originalBody != null && onRestoreOriginal != null) {
-                            TextButton(
-                                onClick = onRestoreOriginal,
-                                enabled = !busy,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                Text("还原原文")
-                            }
-                        }
+                        Text(
+                            when {
+                                translating -> "转换中"
+                                sending -> "发送中"
+                                else -> "发送"
+                            },
+                        )
                     }
                 }
-                OutlinedTextField(commands, onCommandsChange, Modifier.fillMaxWidth(), label = { Text("命令") },
-                    enabled = !busy, singleLine = true)
-                CommentCommandChoices(commands, busy, onCommandsChange)
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onSend, enabled = canSend) {
-                Text(
-                    when {
-                        translating -> "转换中"
-                        sending -> "发送中"
-                        willAutoTranslate -> "转日语并发送"
-                        else -> "发送"
-                    },
-                )
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
+        }
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CommentCommandChoices(commands: String, sending: Boolean, onChange: (String) -> Unit) {
     val selected = remember(commands) {
         commands.split(WHITESPACE_REGEX).map { it.lowercase(Locale.ROOT) }.toSet()
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        COMMENT_COMMAND_CHOICES.forEach { (value, label) ->
-            val defaultSelected = when (value) {
-                "white" -> selected.none { it in COMMENT_COLOR_COMMANDS || it.startsWith('#') }
-                "naka" -> selected.none { it in COMMENT_POSITION_COMMANDS }
-                "medium" -> selected.none { it in COMMENT_SIZE_COMMANDS }
-                else -> false
+    val hasExplicitColor = remember(selected) {
+        selected.any { it in COMMENT_COLOR_COMMANDS || it.startsWith('#') }
+    }
+    val hasExplicitSize = remember(selected) {
+        selected.any { it in COMMENT_SIZE_COMMANDS }
+    }
+    val hasExplicitPosition = remember(selected) {
+        selected.any { it in COMMENT_POSITION_COMMANDS }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Row 1: 颜色
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "颜色",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    COMMENT_COLOR_PALETTE.forEach { (value, rgb) ->
+                        val isSelected = value in selected || (value == "white" && !hasExplicitColor)
+                        val swatchColor = Color(0xFF000000.toInt() or rgb)
+                        val checkTint = if (swatchColor.luminance() > 0.5f) Color(0xFF1D1A21) else Color.White
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .then(
+                                    if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                    else Modifier,
+                                )
+                                .padding(if (isSelected) 3.dp else 1.dp)
+                                .clip(CircleShape)
+                                .background(swatchColor)
+                                .border(
+                                    width = 0.8.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                    shape = CircleShape,
+                                )
+                                .semantics { this.selected = isSelected }
+                                .clickable(enabled = !sending, role = Role.RadioButton) {
+                                    onChange(selectCommentCommand(commands, value))
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = value,
+                                    tint = checkTint,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            FilterChip(selected = value in selected || defaultSelected, enabled = !sending,
-                onClick = { onChange(selectCommentCommand(commands, value)) }, label = { Text(label) })
+        }
+
+        // Row 2: 字号
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "字号",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            CommentSegmentedRow(
+                options = COMMENT_SIZE_OPTIONS,
+                isSelected = { value -> value in selected || (value == "medium" && !hasExplicitSize) },
+                enabled = !sending,
+                onSelect = { value -> onChange(selectCommentCommand(commands, value)) },
+            )
+        }
+
+        // Row 3: 位置
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "位置",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            CommentSegmentedRow(
+                options = COMMENT_POSITION_OPTIONS,
+                isSelected = { value -> value in selected || (value == "naka" && !hasExplicitPosition) },
+                enabled = !sending,
+                onSelect = { value -> onChange(selectCommentCommand(commands, value)) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CommentSegmentedRow(
+    options: List<Pair<String, String>>,
+    isSelected: (String) -> Boolean,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEachIndexed { index, (value, label) ->
+            val selected = isSelected(value)
+            val shape = when {
+                options.size <= 1 -> RoundedCornerShape(18.dp)
+                index == 0 -> RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+                index == options.lastIndex -> RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp)
+                else -> RoundedCornerShape(6.dp)
+            }
+            val containerColor by animateColorAsState(
+                targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                label = "commentOptionContainer",
+            )
+            val contentColor by animateColorAsState(
+                targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                label = "commentOptionContent",
+            )
+            Surface(
+                onClick = { onSelect(value) },
+                enabled = enabled,
+                shape = shape,
+                color = containerColor,
+                contentColor = contentColor,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .semantics { this.selected = selected },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -366,10 +590,27 @@ internal fun FullscreenCommentInput(
 private val NICORU_ACTIVE_COLOR = Color(0xFFF5A623)
 private val WHITESPACE_REGEX = Regex("\\s+")
 private val NON_COLOR_COMMAND_VALUES = setOf("ue", "shita", "naka", "big", "medium", "small", "184")
-private val COMMENT_COMMAND_CHOICES = listOf(
-    "white" to "白色", "red" to "红色", "blue" to "蓝色",
-    "naka" to "滚动", "ue" to "顶部", "shita" to "底部",
-    "medium" to "标准", "small" to "小字", "big" to "大字", "184" to "匿名",
+private val COMMENT_COLOR_PALETTE = listOf(
+    "white" to 0xFFFFFF,
+    "red" to 0xFF0000,
+    "pink" to 0xFF8080,
+    "orange" to 0xFFC000,
+    "yellow" to 0xFFFF00,
+    "green" to 0x00FF00,
+    "cyan" to 0x00FFFF,
+    "blue" to 0x0000FF,
+    "purple" to 0xC000FF,
+    "black" to 0x000000,
+)
+private val COMMENT_SIZE_OPTIONS = listOf(
+    "medium" to "标准",
+    "small" to "小字",
+    "big" to "大字",
+)
+private val COMMENT_POSITION_OPTIONS = listOf(
+    "naka" to "滚动",
+    "ue" to "顶部",
+    "shita" to "底部",
 )
 private val COMMENT_CLOCK_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
 

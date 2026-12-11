@@ -104,7 +104,7 @@ internal fun ActivityScreen(model: NicoViewModel, settings: AppSettings, transla
     NicoPullToRefreshBox(state.loading, model::refreshActivities, Modifier.fillMaxSize()) {
         LazyVerticalGrid(GridCells.Adaptive(360.dp), state = grid, contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            item(span = { GridItemSpan(maxLineSpan) }) { PageHeader("动态", "关注创作者的新投稿", onSearch) }
+            item(span = { GridItemSpan(maxLineSpan) }) { PageHeader("动态", "关注创作者的新投稿") }
             if (!account.hasSession || state.requiresLogin) item(span = { GridItemSpan(maxLineSpan) }) {
                 EmptyPanel(NicoSymbol.Activity, if (state.requiresLogin) "登录已失效" else "登录后查看关注动态",
                     state.error ?: account.error ?: "在 Niconico 关注的创作者发布视频后，会显示在这里。") {
