@@ -582,7 +582,6 @@ fun NicoApp(
                                                 searchMode = searching, feed = if (searching) searchFeed else homeFeed,
                                                 favorites = favorites, onSearch = model::search,
                                                 onSearchAll = { q -> model.searchAll(q) },
-                                                onScope = model::selectSearchScope,
                                                 onCategory = model::selectSearchCategory,
                                                 onSort = model::selectSearchSort,
                                                 onRefresh = if (searching) model::refreshSearch else model::refresh,
@@ -622,9 +621,11 @@ fun NicoApp(
                                         )
                                         destination == Destination.My && myPage == MyPage.Notifications -> NotificationsScreen(
                                             state = notifications, account = account, notificationsAllowed = notificationsAllowed,
+                                            autoTranslate = settings.autoTranslate, translationModel = translationModel,
                                             onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
                                             onRefresh = model::refreshNotifications, onLoadMore = model::loadMoreNotifications,
-                                            onOpen = openNotification, onRequestPermission = requestNotificationPermission,
+                                            onMarkRead = model::markNotificationRead,
+                                            onOpenTarget = openNotification, onRequestPermission = requestNotificationPermission,
                                         )
                                         destination == Destination.My && myPage != MyPage.Account -> AccountLibraryScreen(
                                             kind = myPage.name, state = remoteLibrary,
@@ -705,7 +706,7 @@ fun NicoApp(
                             profileReturnVideoId = null
                             minimized = true
                             searching = true
-                            model.searchAll(tag, scope = SearchScope.Tag)
+                            model.searchAll(tag)
                         },
                         onOpenVideo = openVideo,
                         onOpenDeepLink = openDeepLink,

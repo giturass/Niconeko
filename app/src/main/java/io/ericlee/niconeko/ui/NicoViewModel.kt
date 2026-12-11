@@ -279,9 +279,9 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = query.trim()
         searchRequested = trimmed.isNotEmpty()
         if (trimmed.isNotEmpty()) preferences.recordSearch(trimmed)
-        searchController.search(trimmed)
+        searchController.search(trimmed, scope = SearchScope.Keyword)
     }
-    fun searchAll(query: String, scope: SearchScope? = null) {
+    fun searchAll(query: String, scope: SearchScope = SearchScope.Keyword) {
         val trimmed = query.trim()
         searchRequested = trimmed.isNotEmpty()
         if (trimmed.isNotEmpty()) preferences.recordSearch(trimmed)

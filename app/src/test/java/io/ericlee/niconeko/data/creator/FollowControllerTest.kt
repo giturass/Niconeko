@@ -18,18 +18,25 @@ class FollowControllerTest {
     private val first = Creator("4", "甲")
     private val second = Creator("8", "乙")
 
-    @Test fun `guest and channel selection cannot submit account requests`() = runTest {
+    @Test fun `guest cannot submit account requests and channel follow is supported`() = runTest {
         val source = FakeSource()
         val controller = FollowController(this, source)
         controller.select(first, 0, false)
         controller.toggle(); controller.refresh(); advanceUntilIdle()
         assertTrue(controller.state.value.requiresLogin)
         assertNull(controller.state.value.following)
-        controller.select(first.copy(type = CreatorType.Channel), 1, true)
-        controller.toggle(); controller.refresh(); advanceUntilIdle()
-        assertFalse(controller.state.value.supported)
         assertEquals(0, source.reads)
         assertTrue(source.writes.isEmpty())
+
+        val channel = Creator("2606432", "频道", type = CreatorType.Channel)
+        controller.select(channel, 1, true); advanceUntilIdle()
+        assertTrue(controller.state.value.supported)
+        assertEquals(false, controller.state.value.following)
+        assertEquals(1, source.reads)
+
+        controller.toggle(); advanceUntilIdle()
+        assertEquals(true, controller.state.value.following)
+        assertEquals(listOf(true), source.writes)
     }
 
     @Test fun `duplicate taps are ignored and success only appears after server confirms`() = runTest {

@@ -67,14 +67,48 @@ class FollowRepositoryTest {
         }
     }
 
-    @Test fun `anonymous channel and malformed identity never issue a request`() = runBlocking {
+    @Test fun `channel status follow and unfollow use official endpoints payload and headers`() = runBlocking {
         MockWebServer().use { server ->
-            val guest = FollowRepository({ null }, endpoint = server.url("/"))
+            val channel = Creator("2606432", "测试频道", type = CreatorType.Channel)
+            server.enqueue(json("""{"meta":{"status":200},"data":{"following":false}}"""))
+            server.enqueue(json("""{"meta":{"status":200}}"""))
+            server.enqueue(json("""{"meta":{"status":200},"data":{"following":false}}"""))
+            val source = repository(server)
+            assertFalse(source.status(channel))
+            assertTrue(source.setFollowing(channel, true))
+            assertFalse(source.setFollowing(channel, false))
+
+            val statusReq = server.takeRequest()
+            assertEquals("GET", statusReq.method)
+            assertEquals("/v1/user/followees/channel/2606432", statusReq.path)
+            assertEquals("6", statusReq.getHeader("X-Frontend-Id"))
+            assertNull(statusReq.getHeader("Cookie"))
+
+            val addReq = server.takeRequest()
+            assertEquals("POST", addReq.method)
+            assertEquals("/v1/user/follow", addReq.path)
+            assertEquals("https://www.nicovideo.jp", addReq.getHeader("X-Requested-With"))
+            assertEquals("""{"channelId":2606432,"mode":"add"}""", addReq.body.readUtf8())
+
+            val deleteReq = server.takeRequest()
+            assertEquals("POST", deleteReq.method)
+            assertEquals("/v1/user/follow", deleteReq.path)
+            assertEquals("https://www.nicovideo.jp", deleteReq.getHeader("X-Requested-With"))
+            assertEquals("""{"channelId":2606432,"mode":"delete"}""", deleteReq.body.readUtf8())
+        }
+    }
+
+    @Test fun `anonymous and malformed identity never issue a request`() = runBlocking {
+        MockWebServer().use { server ->
+            val guest = FollowRepository({ null }, endpoint = server.url("/"), channelEndpoint = server.url("/"))
             val error = runCatching { guest.status(creator) }.exceptionOrNull() as FollowException
             assertTrue(error.requiresLogin)
+            val channelGuestError = runCatching { guest.status(creator.copy(type = CreatorType.Channel)) }.exceptionOrNull() as FollowException
+            assertTrue(channelGuestError.requiresLogin)
             val source = repository(server)
-            for (invalid in listOf(creator.copy(type = CreatorType.Channel), creator.copy(id = "../4"),
-                creator.copy(id = "0"), creator.copy(id = ""))) {
+            for (invalid in listOf(creator.copy(id = "../4"),
+                creator.copy(id = "0"), creator.copy(id = ""),
+                creator.copy(id = "ch2606432", type = CreatorType.Channel))) {
                 assertTrue(runCatching { source.setFollowing(invalid, true) }.isFailure)
             }
             assertEquals(0, server.requestCount)
@@ -133,7 +167,10 @@ class FollowRepositoryTest {
     }
 
     private fun repository(server: MockWebServer) = FollowRepository(
-        { "user_session_test" }, OkHttpClient(), server.url("/v1/user/followees/niconico-users/"),
+        { "user_session_test" },
+        OkHttpClient(),
+        server.url("/v1/user/followees/niconico-users/"),
+        server.url("/v1/user/"),
     )
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
 }

@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.grid.*
@@ -8,7 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,22 +28,56 @@ import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
-internal fun OfficialGenreChip(label: String, selected: Boolean, autoTranslate: Boolean,
-    translationModel: TranslationViewModel, onClick: () -> Unit, showLanguageAction: Boolean = true) {
+internal fun OfficialGenreChip(
+    label: String,
+    selected: Boolean,
+    autoTranslate: Boolean,
+    translationModel: TranslationViewModel,
+    onClick: () -> Unit,
+) {
     val translation = if (autoTranslate) {
         remember(label, translationModel) {
             translationModel.stateFor(label)
         }.collectAsStateWithLifecycle().value
     } else null
-    var original by rememberSaveable(label) { mutableStateOf(false) }
     LaunchedEffect(label, autoTranslate) { if (autoTranslate) translationModel.translate(label) }
-    Column {
-        FilterChip(selected, onClick, label = { Text(if (autoTranslate && !(showLanguageAction && original)) translation?.translated ?: label else label) })
-        if (selected && autoTranslate && showLanguageAction) TextButton(onClick = {
-            if (translation?.error != null) translationModel.retry(label) else original = !original
-        }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-            Text(if (translation?.error != null) "重试翻译" else if (original) "查看中文" else "查看原文", style = MaterialTheme.typography.labelSmall)
-        }
+    val displayText = if (autoTranslate) translation?.translated ?: label else label
+    GenrePill(text = displayText, selected = selected, onClick = onClick)
+}
+
+@Composable
+internal fun GenrePill(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.colorScheme.surfaceContainerLow,
+        label = "genrePillContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "genrePillContent",
+    )
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = containerColor,
+        border = if (selected) null else BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+        ),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = contentColor,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
     }
 }
 

@@ -46,7 +46,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -81,7 +80,6 @@ import androidx.compose.ui.unit.dp
 import io.ericlee.niconeko.R
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.FeedState
-import io.ericlee.niconeko.data.SearchScope
 import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.VideoSort
 import io.ericlee.niconeko.data.queryForTopic
@@ -91,7 +89,6 @@ import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.TranslatedVideoCard
-import io.ericlee.niconeko.ui.components.compactCount
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
 
 @Composable
@@ -264,7 +261,6 @@ internal fun FeedScreen(
     feed: FeedState,
     favorites: List<Video>,
     onSearch: (String) -> Unit,
-    onScope: (SearchScope) -> Unit,
     onCategory: (String) -> Unit,
     onSort: (VideoSort) -> Unit,
     onRefresh: () -> Unit,
@@ -369,14 +365,6 @@ internal fun FeedScreen(
             }
 
             if (showingSearchDiscovery) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SearchScopeSwitcher(scope = feed.scope, onSelect = onScope)
-                    }
-                }
                 if (searches.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -488,117 +476,88 @@ internal fun FeedScreen(
 
             if (searchMode && feed.query.isNotBlank()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box {
-                                Surface(
-                                    onClick = { sortMenu = true },
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        NicoIcon(
-                                            symbol = NicoSymbol.Tune,
-                                            modifier = Modifier.size(15.dp),
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        )
-                                        Text(
-                                            text = feed.sort.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                                    VideoSort.entries.forEach { sort ->
-                                        DropdownMenuItem(
-                                            text = { Text(sort.label) },
-                                            trailingIcon = {
-                                                if (sort == feed.sort) {
-                                                    Text(
-                                                        "当前",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                    )
-                                                }
-                                            },
-                                            onClick = {
-                                                sortMenu = false
-                                                onSort(sort)
-                                            },
-                                        )
-                                    }
-                                }
-                            }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box {
                             Surface(
-                                onClick = {
-                                    onScope(
-                                        if (feed.scope == SearchScope.Keyword) SearchScope.Tag
-                                        else SearchScope.Keyword,
-                                    )
-                                },
+                                onClick = { sortMenu = true },
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
+                                color = MaterialTheme.colorScheme.primaryContainer,
                             ) {
-                                Text(
-                                    text = feed.scope.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
+                                Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                )
-                            }
-                            LazyRow(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                item {
-                                    FilterChip(
-                                        selected = feed.category == "全部",
-                                        onClick = { onCategory("全部") },
-                                        label = { Text("全部") },
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    NicoIcon(
+                                        symbol = NicoSymbol.Tune,
+                                        modifier = Modifier.size(15.dp),
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     )
-                                }
-                                items(genres.items, key = { it.key }) { genre ->
-                                    OfficialGenreChip(
-                                        genre.label,
-                                        feed.category == genre.key,
-                                        settings.autoTranslate,
-                                        translationModel,
-                                        { onCategory(genre.key) },
-                                        showLanguageAction = true,
-                                    )
-                                }
-                                if (genres.loading) item {
                                     Text(
-                                        "分区加载中…",
-                                        Modifier.padding(12.dp),
+                                        text = feed.sort.label,
                                         style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
                                     )
                                 }
-                                if (genres.error != null) item {
-                                    TextButton(onClick = onRetryGenres) { Text("分区加载失败 · 重试") }
+                            }
+                            DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                                VideoSort.entries.forEach { sort ->
+                                    DropdownMenuItem(
+                                        text = { Text(sort.label) },
+                                        trailingIcon = {
+                                            if (sort == feed.sort) {
+                                                Text(
+                                                    "当前",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            sortMenu = false
+                                            onSort(sort)
+                                        },
+                                    )
                                 }
                             }
                         }
-                        if (!feed.loading && feed.error == null) {
-                            Text(
-                                text = "找到 ${compactCount(feed.totalCount.toLong())} 个结果 · ${feed.scope.label}模式",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 2.dp),
-                            )
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            item {
+                                GenrePill(
+                                    text = "全部",
+                                    selected = feed.category == "全部",
+                                    onClick = { onCategory("全部") },
+                                )
+                            }
+                            items(genres.items, key = { it.key }) { genre ->
+                                OfficialGenreChip(
+                                    label = genre.label,
+                                    selected = feed.category == genre.key,
+                                    autoTranslate = settings.autoTranslate,
+                                    translationModel = translationModel,
+                                    onClick = { onCategory(genre.key) },
+                                )
+                            }
+                            if (genres.loading) item {
+                                Text(
+                                    "分区加载中…",
+                                    Modifier.padding(12.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            if (genres.error != null) item {
+                                TextButton(onClick = onRetryGenres) { Text("分区加载失败 · 重试") }
+                            }
                         }
                     }
                 }
@@ -609,7 +568,6 @@ internal fun FeedScreen(
                     EmptyPanel(
                         NicoSymbol.Search,
                         if (recommendations) "暂无推荐" else "还没有找到",
-                        if (recommendations) "" else "试试日文原标题，或切换到「全部」分区与关键词模式。",
                     )
                 }
             }
@@ -841,50 +799,4 @@ private fun InlineSearchBar(
             }
         },
     )
-}
-
-@Composable
-private fun SearchScopeSwitcher(
-    scope: SearchScope,
-    onSelect: (SearchScope) -> Unit,
-) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.height(34.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .padding(3.dp)
-                .selectableGroup(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SearchScope.entries.forEach { item ->
-                val selected = item == scope
-                Surface(
-                    shape = CircleShape,
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .selectable(
-                            selected = selected,
-                            onClick = { onSelect(item) },
-                            role = Role.Tab,
-                        ),
-                ) {
-                    Text(
-                        text = item.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
-                    )
-                }
-            }
-        }
-    }
 }

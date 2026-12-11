@@ -1,7 +1,6 @@
 package io.ericlee.niconeko.data.creator
 
 import io.ericlee.niconeko.data.Creator
-import io.ericlee.niconeko.data.CreatorType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -43,10 +42,9 @@ class FollowController(
         invalidate()
         revision = accountRevision
         this.authenticated = authenticated
-        val supported = creator?.type == CreatorType.User
+        val supported = creator != null && creator.isValid
         mutableState.value = FollowState(creator = creator, supported = supported,
-            requiresLogin = supported && !authenticated,
-            error = if (creator != null && !supported) "暂未接入频道关注。" else null)
+            requiresLogin = supported && !authenticated)
         if (supported && authenticated) refresh()
     }
 
