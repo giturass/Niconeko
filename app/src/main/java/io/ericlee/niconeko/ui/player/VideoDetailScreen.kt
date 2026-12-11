@@ -18,6 +18,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.*
@@ -110,8 +112,7 @@ fun VideoDetailScreen(
     val description = remember(displayVideo.description) {
         HtmlCompat.fromHtml(displayVideo.description, HtmlCompat.FROM_HTML_MODE_COMPACT).toString().trim()
     }
-    var showOriginal by rememberSaveable(video.id) { mutableStateOf(false) }
-    val showChinese = autoTranslate && !showOriginal
+    val showChinese = autoTranslate
     var detailsExpanded by rememberSaveable(video.id) { mutableStateOf(false) }
     var reload by remember(video.id) { mutableIntStateOf(PlaybackService.currentReloadToken(video.id)) }
     val commentBridge = remember(video.id, reload, sessionCookie) { PlayerCommentBridge() }
@@ -237,15 +238,11 @@ fun VideoDetailScreen(
                                 Text(displayedTitle, style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
                                     fontWeight = FontWeight.Bold, maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
                                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(top = 5.dp))
-                                if (autoTranslate) {
-                                    TextButton(onClick = { showOriginal = !showOriginal },
-                                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.heightIn(min = 36.dp)) {
-                                        Text(if (showOriginal) "看译文" else "看原文", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                                TextButton(onClick = { detailsExpanded = !detailsExpanded },
-                                    contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.heightIn(min = 36.dp)) {
-                                    Text(if (detailsExpanded) "收起" else "展开", style = MaterialTheme.typography.labelSmall)
+                                IconButton(onClick = { detailsExpanded = !detailsExpanded }) {
+                                    Icon(
+                                        imageVector = if (detailsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        contentDescription = if (detailsExpanded) "收起" else "展开",
+                                    )
                                 }
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
