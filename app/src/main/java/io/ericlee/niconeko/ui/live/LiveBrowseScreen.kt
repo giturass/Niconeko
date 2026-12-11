@@ -2,9 +2,7 @@ package io.ericlee.niconeko.ui.live
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -18,6 +16,7 @@ import io.ericlee.niconeko.data.live.LiveFeedState
 import io.ericlee.niconeko.data.live.LiveProgram
 import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
+import io.ericlee.niconeko.ui.components.NicoPullToRefreshBox
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.NicoSearchField
 import io.ericlee.niconeko.ui.components.TranslatedTitleText
@@ -48,7 +47,7 @@ fun LiveBrowseScreen(
             layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 4 } == true
         }.distinctUntilChanged().collect { nearEnd -> if (nearEnd) onLoadMore() }
     }
-    PullToRefreshBox(isRefreshing = state.loading, onRefresh = onRefresh, modifier = modifier.fillMaxSize()) {
+    NicoPullToRefreshBox(isRefreshing = state.loading, onRefresh = onRefresh, modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(columns = GridCells.Adaptive(if (settings.compactCards) 150.dp else 300.dp), state = grid,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -81,10 +80,7 @@ fun LiveBrowseScreen(
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 when {
-                    state.loading -> {
-                        if (state.programs.isEmpty()) Text("正在读取直播…", Modifier.padding(24.dp),
-                            style = MaterialTheme.typography.bodyMedium)
-                    }
+                    state.loading -> Unit
                     state.error != null -> EmptyPanel(NicoSymbol.Tv, "直播暂时无法读取", state.error) {
                         Button(onClick = if (state.hasMore) onLoadMore else onRefresh) { Text("重试") }
                     }
@@ -118,14 +114,14 @@ fun LiveBrowseScreen(
 private fun LiveProgramCard(title: String, thumbnailUrl: String, broadcasterName: String,
     statusLabel: String?, viewerCount: Long?, compact: Boolean, autoTranslate: Boolean,
     translationModel: TranslationViewModel, onOpen: () -> Unit) {
-    Card(onClick = onOpen, shape = RoundedCornerShape(18.dp),
+    Card(onClick = onOpen, shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp))) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.medium)) {
             VideoThumbnail(thumbnailUrl, Modifier.fillMaxSize())
             statusLabel?.takeIf { it.isNotBlank() }?.let { status ->
                 Surface(color = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    shape = RoundedCornerShape(8.dp), modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+                    shape = MaterialTheme.shapes.extraSmall, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
                     Text(status, style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                 }

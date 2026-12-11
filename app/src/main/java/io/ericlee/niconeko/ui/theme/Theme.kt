@@ -7,7 +7,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.ThemeMode
 
@@ -33,6 +35,44 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHigh = Color(0xFF2C2832),
 )
 
+private val DefaultTypography = Typography()
+
+private val NicoTypography = Typography(
+    displaySmall = DefaultTypography.displaySmall.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.5).sp,
+    ),
+    headlineLarge = DefaultTypography.headlineLarge.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.4).sp,
+    ),
+    headlineMedium = DefaultTypography.headlineMedium.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.3).sp,
+    ),
+    headlineSmall = DefaultTypography.headlineSmall.copy(
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.2).sp,
+    ),
+    titleLarge = DefaultTypography.titleLarge.copy(
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.15).sp,
+    ),
+    titleMedium = DefaultTypography.titleMedium.copy(
+        fontWeight = FontWeight.SemiBold,
+    ),
+    labelLarge = DefaultTypography.labelLarge.copy(
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum",
+    ),
+    labelMedium = DefaultTypography.labelMedium.copy(
+        fontFeatureSettings = "tnum",
+    ),
+    labelSmall = DefaultTypography.labelSmall.copy(
+        fontFeatureSettings = "tnum",
+    ),
+)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun NicoTheme(settings: AppSettings, content: @Composable () -> Unit) {
@@ -48,6 +88,7 @@ fun NicoTheme(settings: AppSettings, content: @Composable () -> Unit) {
     MaterialExpressiveTheme(
         colorScheme = colors,
         motionScheme = MotionScheme.expressive(),
+        typography = NicoTypography,
         shapes = Shapes(
             extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(12.dp),
             medium = RoundedCornerShape(20.dp), large = RoundedCornerShape(28.dp),

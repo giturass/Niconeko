@@ -10,10 +10,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import io.ericlee.niconeko.data.account.OfficialLoginPolicy
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -104,13 +106,14 @@ private fun DestinationIcon(
 ) {
     if (destination == Destination.My && hasUnread) BadgedBox(
         badge = {
-            Badge(containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFFFF8A65) else Color(0xFFE25B3A))
+            Badge(containerColor = MaterialTheme.colorScheme.error)
         },
     ) {
         NicoIcon(destination.symbol, "我的，有未读消息", modifier = modifier, tint = tint)
     } else NicoIcon(destination.symbol, modifier = modifier, tint = tint)
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun FloatingNicoBottomBar(
     current: Destination,
@@ -160,10 +163,7 @@ private fun FloatingNicoBottomBar(
                 val slotWidth = maxWidth / destinations.size
                 val indicatorOffset by animateDpAsState(
                     targetValue = slotWidth * selectedIndex,
-                    animationSpec = spring(
-                        dampingRatio = 0.78f,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
+                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
                     label = "bottomBarIndicatorOffset",
                 )
                 Surface(
@@ -180,6 +180,7 @@ private fun FloatingNicoBottomBar(
                         val contentColor by animateColorAsState(
                             targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
                             else MaterialTheme.colorScheme.onSurfaceVariant,
+                            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
                             label = "bottomBarItemColor",
                         )
                         Column(
@@ -600,9 +601,19 @@ fun NicoApp(
                                 )
                             },
                         ) { insets ->
-                            Box(Modifier.padding(insets)) {
-                                stateHolder.SaveableStateProvider(profile?.let { "Creator:${it.key}" }
-                                    ?: if (searching) "Search" else if (destination == Destination.My) "My:${myPage.name}" else destination.name) {
+                            val pageKey = profile?.let { "Creator:${it.key}" }
+                                ?: if (searching) "Search"
+                                else if (destination == Destination.My) "My:${myPage.name}"
+                                else destination.name
+                            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                            val pageEffectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                            AnimatedContent(
+                                targetState = pageKey,
+                                transitionSpec = { fadeIn(pageEffectsSpec) togetherWith fadeOut(pageEffectsSpec) },
+                                modifier = Modifier.padding(insets),
+                                label = "nicoAppPageTransition",
+                            ) { activeKey ->
+                                stateHolder.SaveableStateProvider(activeKey) {
                                     when {
                                         profile != null -> CreatorProfileScreen(profile, settings, translationModel, favorites, watchLater,
                                             onBack = closeCreator, onOpen = openVideo,
@@ -617,28 +628,34 @@ fun NicoApp(
                                                     onLive = { translationModel.cancelPending(); homeLive = true },
                                                     onAccount = { showAccountSheet = true }, avatarUrl = account.profile?.avatarUrl)
                                             }
-                                            if (!searching && homeLive) LiveBrowseScreen(liveFeed, settings, translationModel,
-                                                onRefresh = model::refreshLive, onLoadMore = model::loadMoreLive,
-                                                onSearch = searchLive, onOpen = openLive)
-                                            else
-                                            FeedScreen(
-                                                searchMode = searching, feed = if (searching) searchFeed else homeFeed,
-                                                favorites = favorites, onSearch = model::search,
-                                                onSearchAll = { q -> model.searchAll(q) },
-                                                onCategory = model::selectSearchCategory,
-                                                onSort = model::selectSearchSort,
-                                                onRefresh = if (searching) model::refreshSearch else model::refresh,
-                                                onLoadMore = if (searching) model::loadMoreSearch else model::loadMore,
-                                                onOpen = openVideo, onSave = model::toggleFavorite,
-                                                onGoSearch = { searching = true },
-                                                settings = settings, translationModel = translationModel,
-                                                watchLater = watchLater, onQueue = model::toggleWatchLater,
-                                                searches = searchHistory, onClearSearches = model::clearSearchHistory,
-                                                gridState = if (searching) searchGrid else homeGrid,
-                                                onBack = { searching = false },
-                                                genres = genres, onRetryGenres = model::refreshGenres,
-                                                recommendations = !searching,
-                                            )
+                                            AnimatedContent(
+                                                targetState = !searching && homeLive,
+                                                transitionSpec = { fadeIn(pageEffectsSpec) togetherWith fadeOut(pageEffectsSpec) },
+                                                label = "homeFeedModeTransition",
+                                            ) { showLive ->
+                                                if (showLive) LiveBrowseScreen(liveFeed, settings, translationModel,
+                                                    onRefresh = model::refreshLive, onLoadMore = model::loadMoreLive,
+                                                    onSearch = searchLive, onOpen = openLive)
+                                                else
+                                                FeedScreen(
+                                                    searchMode = searching, feed = if (searching) searchFeed else homeFeed,
+                                                    favorites = favorites, onSearch = model::search,
+                                                    onSearchAll = { q -> model.searchAll(q) },
+                                                    onCategory = model::selectSearchCategory,
+                                                    onSort = model::selectSearchSort,
+                                                    onRefresh = if (searching) model::refreshSearch else model::refresh,
+                                                    onLoadMore = if (searching) model::loadMoreSearch else model::loadMore,
+                                                    onOpen = openVideo, onSave = model::toggleFavorite,
+                                                    onGoSearch = { searching = true },
+                                                    settings = settings, translationModel = translationModel,
+                                                    watchLater = watchLater, onQueue = model::toggleWatchLater,
+                                                    searches = searchHistory, onClearSearches = model::clearSearchHistory,
+                                                    gridState = if (searching) searchGrid else homeGrid,
+                                                    onBack = { searching = false },
+                                                    genres = genres, onRetryGenres = model::refreshGenres,
+                                                    recommendations = !searching,
+                                                )
+                                            }
                                             }
                                         }
                                         destination == Destination.My && myPage == MyPage.Settings -> SettingsScreen(
@@ -701,7 +718,7 @@ fun NicoApp(
                 }
                 if (video != null) {
                     // Keep this call site alive when the detail shrinks; the PlayerView never moves owners.
-                    val miniShape = RoundedCornerShape(14.dp)
+                    val miniShape = MaterialTheme.shapes.medium
                     VideoDetailScreen(video, video.id in favoriteIds,
                         modifier = if (mini) Modifier
                             .floatingMiniPlayer(

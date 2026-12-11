@@ -3,10 +3,10 @@ package io.ericlee.niconeko.ui.history
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.Video
@@ -14,6 +14,8 @@ import io.ericlee.niconeko.data.account.AccountState
 import io.ericlee.niconeko.data.history.WatchHistoryState
 import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
+import io.ericlee.niconeko.ui.components.NicoLoadingIndicator
+import io.ericlee.niconeko.ui.components.NicoPullToRefreshBox
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.TranslatedVideoCard
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
@@ -25,7 +27,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 private val WATCH_HISTORY_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun WatchHistoryScreen(
     state: WatchHistoryState, account: AccountState, settings: AppSettings,
@@ -45,8 +47,13 @@ internal fun WatchHistoryScreen(
             layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 4 } == true
         }.distinctUntilChanged().collect { if (it) onLoadMore() }
     }
-    Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0), topBar = {
-        TopAppBar(title = { Text("观看记录") }, windowInsets = WindowInsets(0, 0, 0, 0),
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+        MediumFlexibleTopAppBar(title = { Text("观看记录") }, windowInsets = WindowInsets(0, 0, 0, 0),
+            scrollBehavior = scrollBehavior,
             navigationIcon = { IconButton(onClick = onBack) { NicoIcon(NicoSymbol.Back, "返回我的") } },
             actions = {
                 IconButton(onClick = onRefresh, enabled = account.hasSession && !state.loading && !state.loadingMore) {
@@ -54,7 +61,7 @@ internal fun WatchHistoryScreen(
                 }
             })
     }) { insets ->
-        PullToRefreshBox(isRefreshing = state.loading, onRefresh = onRefresh,
+        NicoPullToRefreshBox(isRefreshing = state.loading, onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize().padding(insets)) {
             LazyVerticalGrid(columns = GridCells.Adaptive(if (settings.compactCards) 150.dp else 300.dp), state = grid,
                 contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -89,7 +96,7 @@ internal fun WatchHistoryScreen(
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         when {
                             state.loading -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
+                                NicoLoadingIndicator()
                             }
                             state.error != null -> EmptyPanel(NicoSymbol.Refresh, "观看记录加载失败", state.error) {
                                 Button(onClick = if (state.hasMore) onLoadMore else onRefresh) { Text("重试") }

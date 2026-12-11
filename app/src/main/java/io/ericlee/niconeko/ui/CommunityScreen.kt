@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,7 +101,7 @@ internal fun ActivityScreen(model: NicoViewModel, settings: AppSettings, transla
     val queuedIds = remember(watchLater) { watchLater.map { it.id }.toSet() }
     val grid = rememberLazyGridState()
     LoadNextPage(grid, account.hasSession && state.hasMore && !state.loading && !state.loadingMore && state.error == null, model::loadMoreActivities)
-    PullToRefreshBox(state.loading, model::refreshActivities, Modifier.fillMaxSize()) {
+    NicoPullToRefreshBox(state.loading, model::refreshActivities, Modifier.fillMaxSize()) {
         LazyVerticalGrid(GridCells.Adaptive(360.dp), state = grid, contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) { PageHeader("动态", "关注创作者的新投稿", onSearch) }

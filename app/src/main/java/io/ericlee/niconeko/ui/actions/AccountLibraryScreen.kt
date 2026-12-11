@@ -5,13 +5,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,7 +23,10 @@ import io.ericlee.niconeko.data.actions.RemoteLibraryState
 import io.ericlee.niconeko.ui.AccountCard
 import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
+import io.ericlee.niconeko.ui.components.NicoPullToRefreshBox
 import io.ericlee.niconeko.ui.components.NicoSymbol
+import io.ericlee.niconeko.ui.components.SegmentedCardGroup
+import io.ericlee.niconeko.ui.components.SegmentedCardItem
 import io.ericlee.niconeko.ui.components.TranslatedVideoCard
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -38,31 +41,45 @@ internal fun MyAccountScreen(account: AccountState, social: AccountSocialState, 
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("我的", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         AccountCard(account, social, onLogin, onLogout, onRefreshSocial)
-        MyPageEntry(NicoSymbol.Bell, "消息通知", onNotifications, unreadCount, hasUnread)
-        MyPageEntry(NicoSymbol.History, "观看记录", onHistory)
-        MyPageEntry(NicoSymbol.Bookmark, "收藏", onFavorites)
-        MyPageEntry(NicoSymbol.History, "稍后再看", onWatchLater)
-        MyPageEntry(NicoSymbol.Settings, "设置", onSettings)
-    }
-}
-
-@Composable
-private fun MyPageEntry(symbol: NicoSymbol, title: String, onClick: () -> Unit,
-    unreadCount: Int? = null, hasUnread: Boolean = false) {
-    Card(onClick = onClick, shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            NicoIcon(symbol)
-            Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            if (unreadCount != null && unreadCount > 0) Badge {
-                Text(if (unreadCount > 99) "99+" else unreadCount.toString())
-            } else if (hasUnread) Badge()
+        SegmentedCardGroup {
+            MyPageEntry(0, 4, NicoSymbol.Bell, "消息通知", onNotifications, unreadCount, hasUnread)
+            MyPageEntry(1, 4, NicoSymbol.History, "观看记录", onHistory)
+            MyPageEntry(2, 4, NicoSymbol.Bookmark, "收藏", onFavorites)
+            MyPageEntry(3, 4, NicoSymbol.WatchLater, "稍后再看", onWatchLater)
+        }
+        SegmentedCardGroup {
+            MyPageEntry(0, 1, NicoSymbol.Settings, "设置", onSettings)
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MyPageEntry(index: Int, count: Int, symbol: NicoSymbol, title: String, onClick: () -> Unit,
+    unreadCount: Int? = null, hasUnread: Boolean = false) {
+    SegmentedCardItem(index = index, count = count, onClick = onClick) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    NicoIcon(symbol, modifier = Modifier.size(20.dp))
+                }
+            }
+            Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (unreadCount != null && unreadCount > 0) Badge(containerColor = MaterialTheme.colorScheme.error) {
+                Text(if (unreadCount > 99) "99+" else unreadCount.toString())
+            } else if (hasUnread) Badge(containerColor = MaterialTheme.colorScheme.error)
+            NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun AccountLibraryScreen(
     kind: String, state: RemoteLibraryState, account: AccountState,
@@ -92,8 +109,15 @@ internal fun AccountLibraryScreen(
             layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 4 } == true
         }.distinctUntilChanged().collect { nearEnd -> if (nearEnd) onLoadMore() }
     }
-    Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0), topBar = {
-        TopAppBar(title = { Text(title) }, windowInsets = WindowInsets(0, 0, 0, 0),
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+        MediumFlexibleTopAppBar(
+            title = { Text(title) },
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            scrollBehavior = scrollBehavior,
             navigationIcon = { IconButton(onClick = onBack) { NicoIcon(NicoSymbol.Back, "返回我的") } },
             actions = {
                 IconButton(onClick = onRefresh, enabled = account.hasSession && !busy) {
@@ -110,7 +134,7 @@ internal fun AccountLibraryScreen(
                 }
             })
     }) { insets ->
-        PullToRefreshBox(isRefreshing = current.loading, onRefresh = { if (!current.updating) onRefresh() },
+        NicoPullToRefreshBox(isRefreshing = current.loading, onRefresh = { if (!current.updating) onRefresh() },
             modifier = Modifier.fillMaxSize().padding(insets)) {
             LazyVerticalGrid(columns = GridCells.Adaptive(if (settings.compactCards) 150.dp else 300.dp), state = grid,
                 contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),

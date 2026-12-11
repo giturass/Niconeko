@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -300,7 +301,7 @@ internal fun PlayerSurface(
                                         val target = referenceDraggedPosition(startPosition, delta.x, size.width.toFloat(), currentDuration)
                                         interaction.scrubTo(target)
                                         val seconds = (target - startPosition) / 1000
-                                        gestureHint = "${timeText(target)} / ${timeText(currentDuration)}\n${if (seconds >= 0) "+" else ""}${seconds} 秒 · 松手跳转"
+                                        gestureHint = "${timeText(target)} / ${timeText(currentDuration)}\n${if (seconds >= 0) "+" else ""}${seconds}s"
                                     }
                                 }
                                 2 -> if (window != null) {
@@ -318,13 +319,13 @@ internal fun PlayerSurface(
                                     }
                                 }
                                 3 -> if (audio != null) {
-                                    if (audio.isVolumeFixed) gestureHint = "当前设备音量由系统管理"
+                                    if (audio.isVolumeFixed) gestureHint = "系统音量"
                                     else {
                                         val level = referenceDraggedLevel(startLevel, delta.y, size.height.toFloat(), brightness = false)
                                         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                                         val next = (level * max).roundToInt()
                                         val changed = runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0) }.isSuccess
-                                        gestureHint = if (changed) "音量 ${(next * 100f / max.coerceAtLeast(1)).roundToInt()}%" else "请使用设备音量键调节"
+                                        gestureHint = if (changed) "音量 ${(next * 100f / max.coerceAtLeast(1)).roundToInt()}%" else "请使用音量键"
                                     }
                                 }
                             }
@@ -332,24 +333,49 @@ internal fun PlayerSurface(
                     },
                 )
             })
-        if (buffering && error == null && !minimized) CircularProgressIndicator(Modifier.align(Alignment.Center).size(30.dp), color = Color.White)
-        gestureHint?.let { hint ->
-            Text(hint, Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(18.dp)).padding(16.dp),
-                color = Color.White, style = MaterialTheme.typography.labelLarge)
+        if (buffering && error == null && !minimized) {
+            io.ericlee.niconeko.ui.components.NicoLoadingIndicator(
+                modifier = Modifier.align(Alignment.Center),
+                size = 36.dp,
+                color = Color.White,
+            )
         }
-        if (boosting) Text("2× 播放 · 松开恢复", Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
-            .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 8.dp),
-            color = Color.White, style = MaterialTheme.typography.labelLarge)
+        gestureHint?.let { hint ->
+            PlayerGesturePill(hint = hint, modifier = Modifier.align(Alignment.Center))
+        }
+        if (boosting) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.72f),
+                contentColor = Color.White,
+                shape = CircleShape,
+                border = androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                    Text("2×", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                }
+            }
+        }
         if (locked && controls && !inPictureInPicture && !minimized) {
-            Surface(color = Color.Black.copy(alpha = 0.7f), shape = RoundedCornerShape(24.dp),
+            Surface(color = Color.Black.copy(alpha = 0.7f), shape = CircleShape,
+                border = androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
                 modifier = Modifier.align(Alignment.CenterStart).padding(12.dp)) {
                 PlayerAction(PlayerGlyph.Lock, "解除屏幕锁定", { interaction.setLocked(false) })
             }
         }
+        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+        val overlayFadeSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+        val overlaySlideSpec = MaterialTheme.motionScheme.fastSpatialSpec<androidx.compose.ui.unit.IntOffset>()
         val barsVisible = controls && !locked && !inPictureInPicture && !minimized && error == null
         AnimatedVisibility(visible = barsVisible, modifier = Modifier.align(Alignment.TopCenter),
-            enter = fadeIn(tween(150)) + slideInVertically(tween(150)) { -it },
-            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it }) {
+            enter = fadeIn(overlayFadeSpec) + slideInVertically(overlaySlideSpec) { -it },
+            exit = fadeOut(overlayFadeSpec) + slideOutVertically(overlaySlideSpec) { -it }) {
             Row(Modifier.fillMaxWidth()
                 .background(TopScrimBrush)
                 .then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)) else Modifier)
@@ -366,14 +392,15 @@ internal fun PlayerSurface(
                 PlayerAction(PlayerGlyph.More, "更多播放设置", onOpenSettings, enabled = barsVisible)
             }
         }
-        if (fullscreen && barsVisible) Surface(color = Color.Black.copy(alpha = 0.4f), shape = RoundedCornerShape(24.dp),
+        if (fullscreen && barsVisible) Surface(color = Color.Black.copy(alpha = 0.45f), shape = CircleShape,
+            border = androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
             modifier = Modifier.align(Alignment.CenterStart).padding(16.dp)) {
             PlayerAction(PlayerGlyph.Unlock, "锁定屏幕", { interaction.setLocked(true) })
         }
         AnimatedVisibility(visible = barsVisible, modifier = Modifier.align(Alignment.BottomCenter)
             .then(if (fullscreen) Modifier.imePadding() else Modifier),
-            enter = fadeIn(tween(150)) + slideInVertically(tween(150)) { it },
-            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it }) {
+            enter = fadeIn(overlayFadeSpec) + slideInVertically(overlaySlideSpec) { it },
+            exit = fadeOut(overlayFadeSpec) + slideOutVertically(overlaySlideSpec) { it }) {
             Column(Modifier.fillMaxWidth()
                 .background(BottomScrimBrush)
                 .then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)) else Modifier)
@@ -462,10 +489,10 @@ internal fun PlayerSurface(
                     },
             )
             if (buffering && error == null && !showMiniOverlay) {
-                CircularProgressIndicator(
-                    Modifier.align(Alignment.Center).size(24.dp),
+                io.ericlee.niconeko.ui.components.NicoLoadingIndicator(
+                    modifier = Modifier.align(Alignment.Center),
+                    size = 26.dp,
                     color = Color.White,
-                    strokeWidth = 2.5.dp,
                 )
             }
             AnimatedVisibility(
@@ -504,10 +531,10 @@ internal fun PlayerSurface(
                                 tint = Color.White,
                             )
                         }
-                        buffering -> CircularProgressIndicator(
-                            Modifier.align(Alignment.Center).size(24.dp),
+                        buffering -> io.ericlee.niconeko.ui.components.NicoLoadingIndicator(
+                            modifier = Modifier.align(Alignment.Center),
+                            size = 26.dp,
                             color = Color.White,
-                            strokeWidth = 2.5.dp,
                         )
                         else -> IconButton(
                             onClick = { togglePlayback(); miniControlsVersion++ },
@@ -527,6 +554,49 @@ internal fun PlayerSurface(
                 progress = progress,
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun PlayerGesturePill(hint: String, modifier: Modifier = Modifier) {
+    val percent = remember(hint) {
+        if (hint.endsWith("%")) hint.substringAfterLast(' ').removeSuffix("%").toIntOrNull()?.coerceIn(0, 100)
+        else null
+    }
+    Surface(
+        color = Color.Black.copy(alpha = 0.74f),
+        contentColor = Color.White,
+        shape = MaterialTheme.shapes.medium,
+        border = androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = hint,
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            if (percent != null) {
+                Box(
+                    modifier = Modifier
+                        .width(120.dp)
+                        .height(4.dp)
+                        .background(Color.White.copy(alpha = 0.22f), CircleShape),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(percent / 100f)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                    )
+                }
+            }
         }
     }
 }

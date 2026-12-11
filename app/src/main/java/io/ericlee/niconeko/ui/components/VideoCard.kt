@@ -2,7 +2,6 @@ package io.ericlee.niconeko.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -17,10 +16,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import io.ericlee.niconeko.data.Video
 import java.util.Locale
 
@@ -117,17 +118,17 @@ fun VideoCard(
         if (video.countsKnown) "${compactCount(video.viewCount)} 播放 · ${compactCount(video.commentCount)} 弹幕" else ""
     }
     val publishedDate = remember(video.publishedAt) { video.publishedAt.take(10) }
-    Card(onClick = onOpen, shape = RoundedCornerShape(18.dp),
+    Card(onClick = onOpen, shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp))) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.medium)) {
             VideoThumbnail(video.thumbnailUrl, Modifier.fillMaxSize())
-            Surface(color = Color(0xCC17131D), contentColor = Color.White, shape = RoundedCornerShape(6.dp),
+            Surface(color = Color.Black.copy(alpha = 0.72f), contentColor = Color.White, shape = MaterialTheme.shapes.extraSmall,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp)) {
                 Text(durationText, style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp))
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
             }
             if (queued) Surface(color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(6.dp), modifier = Modifier.align(Alignment.TopStart).padding(7.dp)) {
+                shape = MaterialTheme.shapes.extraSmall, modifier = Modifier.align(Alignment.TopStart).padding(7.dp)) {
                 Text("稍后再看", style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
             }
@@ -168,14 +169,25 @@ fun VideoCard(
 
 @Composable
 internal fun VideoThumbnail(url: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     var loaded by remember(url) { mutableStateOf(false) }
-    Box(modifier.background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+    val request = remember(context, url) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .crossfade(true)
+            .build()
+    }
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
         if (!loaded) {
-            NicoIcon(NicoSymbol.Tv, modifier = Modifier.size(40.dp))
+            NicoIcon(
+                NicoSymbol.Tv,
+                modifier = Modifier.size(36.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            )
         }
         if (url.isNotBlank()) {
             AsyncImage(
-                model = url,
+                model = request,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
@@ -186,12 +198,17 @@ internal fun VideoThumbnail(url: String, modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun EmptyPanel(symbol: NicoSymbol, title: String, subtitle: String = "", action: (@Composable () -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 44.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-            NicoIcon(symbol, modifier = Modifier.padding(22.dp).size(32.dp))
+        Surface(
+            shape = MaterialShapes.Cookie9Sided.toShape(),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ) {
+            NicoIcon(symbol, modifier = Modifier.padding(24.dp).size(32.dp))
         }
         Text(title, style = MaterialTheme.typography.titleLarge)
         if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodyMedium,

@@ -1,9 +1,7 @@
 package io.ericlee.niconeko.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,17 +39,16 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,6 +84,8 @@ import io.ericlee.niconeko.data.suggestedSearchTopics
 import io.ericlee.niconeko.ui.components.AutoLoadMoreEffect
 import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
+import io.ericlee.niconeko.ui.components.NicoLoadingIndicator
+import io.ericlee.niconeko.ui.components.NicoPullToRefreshBox
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.TranslatedVideoCard
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
@@ -123,6 +122,7 @@ internal fun HomeHeader(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun HomeModeSwitcher(
     live: Boolean,
@@ -143,16 +143,18 @@ private fun HomeModeSwitcher(
     val inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant
     val videoContentColor by animateColorAsState(
         targetValue = if (!live) activeContentColor else inactiveContentColor,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "videoTabColor",
     )
     val liveContentColor by animateColorAsState(
         targetValue = if (live) activeContentColor else inactiveContentColor,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "liveTabColor",
     )
     val liveDotColor = when {
         isDark -> MaterialTheme.colorScheme.tertiary
-        live -> Color(0xFFFFB496)
-        else -> Color(0xFFE25B3A)
+        live -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.tertiary
     }
 
     Surface(
@@ -172,10 +174,7 @@ private fun HomeModeSwitcher(
             val segmentWidth = maxWidth / 2
             val indicatorOffset by animateDpAsState(
                 targetValue = if (live) segmentWidth else 0.dp,
-                animationSpec = spring(
-                    dampingRatio = 0.8f,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
+                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
                 label = "homeTabIndicatorOffset",
             )
             Surface(
@@ -321,7 +320,7 @@ internal fun FeedScreen(
         onLoadMore = onLoadMore,
     )
 
-    PullToRefreshBox(
+    NicoPullToRefreshBox(
         isRefreshing = feed.loading,
         onRefresh = { if (!showingSearchDiscovery) onRefresh() },
         modifier = Modifier.fillMaxSize(),
@@ -602,7 +601,7 @@ internal fun FeedScreen(
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
                         FilledTonalButton(onClick = onLoadMore, enabled = !feed.loadingMore) {
-                            if (feed.loadingMore) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            if (feed.loadingMore) NicoLoadingIndicator(size = 20.dp)
                             else Text("再看一些")
                         }
                     }

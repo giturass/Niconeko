@@ -1,9 +1,7 @@
 package io.ericlee.niconeko.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,11 +35,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +63,7 @@ import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.community.RankingTerm
 import io.ericlee.niconeko.ui.components.NicoIcon
+import io.ericlee.niconeko.ui.components.NicoPullToRefreshBox
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.TranslatedTitleText
 import io.ericlee.niconeko.ui.components.VideoThumbnail
@@ -112,7 +111,7 @@ internal fun RankingScreen(
         if (state.videos.size > 3) state.videos.subList(3, state.videos.size) else emptyList()
     }
 
-    PullToRefreshBox(
+    NicoPullToRefreshBox(
         isRefreshing = state.loading,
         onRefresh = model::refreshRanking,
         modifier = Modifier.fillMaxSize(),
@@ -281,6 +280,7 @@ private fun RankingHeader(onSearch: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun RankingTermSwitcher(
     selected: RankingTerm,
@@ -317,10 +317,7 @@ private fun RankingTermSwitcher(
             val slotWidth = maxWidth / terms.size
             val indicatorOffset by animateDpAsState(
                 targetValue = slotWidth * selectedIndex,
-                animationSpec = spring(
-                    dampingRatio = 0.8f,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
+                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
                 label = "rankingTermIndicatorOffset",
             )
             Surface(

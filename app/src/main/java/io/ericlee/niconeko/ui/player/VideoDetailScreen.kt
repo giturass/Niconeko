@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
@@ -229,7 +230,12 @@ fun VideoDetailScreen(
                         CreatorPanel(displayVideo, creator, follow, onToggleFollow, onRefreshFollow, onLogin, onOpenCreator)
                     }
                     item(key = "title") {
-                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                        val expandSpec = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntSize>()
+                        Column(
+                            modifier = Modifier.animateContentSize(expandSpec),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
                             Row(Modifier.fillMaxWidth().combinedClickable(
                                 onClick = { detailsExpanded = !detailsExpanded },
                                 onLongClick = { copyVideoText(context, "视频标题", displayedTitle) },
@@ -274,24 +280,33 @@ fun VideoDetailScreen(
                     if (!video.isLive) item(key = "actions") {
                         val busy = actionState?.loading == true || actionState?.updating == true
                         val liked = actionState?.liked == true
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             DetailAction(if (liked) "已点赞" else "点赞", onToggleLike,
+                                index = 0, count = 4,
                                 modifier = Modifier.weight(1f), selected = liked, enabled = !busy) {
                                 Icon(
                                     Icons.Default.Favorite,
                                     null,
+                                    modifier = Modifier.size(20.dp),
                                     tint = if (liked) LIKE_ACTIVE_COLOR.copy(alpha = if (!busy) 1f else 0.38f)
                                         else LocalContentColor.current,
                                 )
                             }
                             DetailAction(if (isFavorite) "已收藏" else "收藏", onToggleFavorite,
+                                index = 1, count = 4,
                                 modifier = Modifier.weight(1f), selected = isFavorite, enabled = !busy) {
-                                NicoIcon(if (isFavorite) NicoSymbol.Bookmark else NicoSymbol.BookmarkOutline)
+                                NicoIcon(if (isFavorite) NicoSymbol.Bookmark else NicoSymbol.BookmarkOutline, modifier = Modifier.size(20.dp))
                             }
                             DetailAction(if (isWatchLater) "已加入" else "稍后看", onToggleWatchLater,
-                                modifier = Modifier.weight(1f), selected = isWatchLater, enabled = !busy) { NicoIcon(NicoSymbol.History) }
+                                index = 2, count = 4,
+                                modifier = Modifier.weight(1f), selected = isWatchLater, enabled = !busy) {
+                                NicoIcon(NicoSymbol.WatchLater, modifier = Modifier.size(20.dp))
+                            }
                             DetailAction("分享", { watchUrl?.let { shareVideo(context, displayedTitle, it) } },
-                                modifier = Modifier.weight(1f), enabled = watchUrl != null) { Icon(Icons.Default.Share, null) }
+                                index = 3, count = 4,
+                                modifier = Modifier.weight(1f), enabled = watchUrl != null) {
+                                Icon(Icons.Default.Share, null, modifier = Modifier.size(20.dp))
+                            }
                         }
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (actionState?.error != null) {
@@ -630,15 +645,48 @@ private fun TagTranslationRetry(tags: List<String>, translationModel: Translatio
     }) { Text("重试标签翻译") }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DetailAction(label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-    selected: Boolean = false, enabled: Boolean = true, icon: @Composable () -> Unit) {
-    val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Column(modifier.semantics { this.selected = selected }
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        CompositionLocalProvider(LocalContentColor provides tint.copy(alpha = if (enabled) 1f else 0.38f)) {
-            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { icon() }
+private fun DetailAction(
+    label: String,
+    onClick: () -> Unit,
+    index: Int,
+    count: Int,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    icon: @Composable () -> Unit,
+) {
+    val shape = when {
+        count <= 1 -> RoundedCornerShape(20.dp)
+        index == 0 -> RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+        index == count - 1 -> RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp)
+        else -> RoundedCornerShape(6.dp)
+    }
+    val containerColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "detailActionContainer",
+    )
+    val contentColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "detailActionContent",
+    )
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = shape,
+        color = containerColor,
+        contentColor = contentColor.copy(alpha = if (enabled) 1f else 0.38f),
+        modifier = modifier.semantics { this.selected = selected },
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { icon() }
             Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

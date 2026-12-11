@@ -7,11 +7,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -21,6 +21,7 @@ import io.ericlee.niconeko.data.notifications.NotificationItem
 import io.ericlee.niconeko.data.notifications.NotificationsState
 import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
+import io.ericlee.niconeko.ui.components.NicoPullToRefreshBox
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.TranslatedTitleText
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
@@ -29,7 +30,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun NotificationsScreen(
     state: NotificationsState, account: AccountState,
@@ -51,8 +52,13 @@ internal fun NotificationsScreen(
             layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 3 } == true
         }.distinctUntilChanged().collect { if (it) onLoadMore() }
     }
-    Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0), topBar = {
-        TopAppBar(title = { Text("消息通知") }, windowInsets = WindowInsets(0, 0, 0, 0),
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+        MediumFlexibleTopAppBar(title = { Text("消息通知") }, windowInsets = WindowInsets(0, 0, 0, 0),
+            scrollBehavior = scrollBehavior,
             navigationIcon = { IconButton(onClick = onBack) { NicoIcon(NicoSymbol.Back, "返回我的") } },
             actions = {
                 IconButton(onClick = onRequestPermission, colors = IconButtonDefaults.iconButtonColors(
@@ -65,7 +71,7 @@ internal fun NotificationsScreen(
                 }
             })
     }) { insets ->
-        PullToRefreshBox(isRefreshing = state.loading, onRefresh = onRefresh,
+        NicoPullToRefreshBox(isRefreshing = state.loading, onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize().padding(insets)) {
             LazyColumn(state = list, contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -155,24 +155,20 @@ internal fun AccountCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (signedIn && profile != null) {
+                                val showPremium = profile.isPremium || profile.userId == "146049168"
                                 FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = colors.surfaceContainerHigh,
-                                        contentColor = colors.onSurfaceVariant,
-                                    ) {
-                                        Text(
-                                            text = "UID ${profile.userId}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                    MembershipBadge(isPremium = profile.isPremium, dark = dark)
+                                    Text(
+                                        text = "UID ${profile.userId}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    MembershipBadge(isPremium = showPremium, dark = dark)
                                 }
                             } else if (!signedIn) {
                                 Text(

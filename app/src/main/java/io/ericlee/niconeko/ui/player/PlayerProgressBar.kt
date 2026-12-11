@@ -1,10 +1,13 @@
 package io.ericlee.niconeko.ui.player
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -33,6 +36,7 @@ internal class PlayerProgressState(initialPosition: Long = 0L) {
 }
 
 /** Video-specific thin timeline with an independent buffered layer and a generous touch target. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun PlayerProgressBar(
     progress: PlayerProgressState,
@@ -41,6 +45,22 @@ internal fun PlayerProgressBar(
     modifier: Modifier = Modifier, interactive: Boolean = true, enabled: Boolean = true,
 ) {
     val color = MaterialTheme.colorScheme.primary
+    val scrubbing = interactive && scrubPosition != null
+    val animatedStroke by animateDpAsState(
+        targetValue = if (!interactive) 3.dp else if (scrubbing) 6.dp else 3.5.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "playerProgressStroke",
+    )
+    val animatedThumb by animateDpAsState(
+        targetValue = if (scrubbing) 9.5.dp else 6.5.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "playerProgressThumb",
+    )
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (scrubbing) 0.28f else 0f,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "playerProgressGlow",
+    )
     val currentScrub = rememberUpdatedState(onScrub)
     val currentCommit = rememberUpdatedState(onCommit)
     val currentCancel = rememberUpdatedState(onCancel)
@@ -97,12 +117,20 @@ internal fun PlayerProgressBar(
         val width = (size.width - inset * 2).coerceAtLeast(0f)
         val y = size.height / 2f
         val start = Offset(inset, y)
-        val stroke = if (interactive) 3.5.dp.toPx() else 3.dp.toPx()
+        val stroke = animatedStroke.toPx()
         val progressFraction = timelineFraction(currentPosition, currentDuration)
         val bufferedFraction = timelineFraction(currentBuffered, currentDuration)
-        drawLine(Color.White.copy(alpha = 0.2f), start, Offset(size.width - inset, y), stroke, StrokeCap.Round)
-        if (bufferedFraction > 0f) drawLine(color.copy(alpha = 0.4f), start, Offset(inset + width * bufferedFraction, y), stroke, StrokeCap.Round)
-        if (progressFraction > 0f) drawLine(color, start, Offset(inset + width * progressFraction, y), stroke, StrokeCap.Round)
-        if (interactive && currentDuration > 0) drawCircle(color, 7.dp.toPx(), Offset(inset + width * progressFraction, y))
+        val thumbCenter = Offset(inset + width * progressFraction, y)
+        drawLine(Color.White.copy(alpha = 0.22f), start, Offset(size.width - inset, y), stroke, StrokeCap.Round)
+        if (bufferedFraction > 0f) drawLine(Color.White.copy(alpha = 0.42f), start, Offset(inset + width * bufferedFraction, y), stroke, StrokeCap.Round)
+        if (progressFraction > 0f) drawLine(color, start, thumbCenter, stroke, StrokeCap.Round)
+        if (interactive && currentDuration > 0) {
+            val thumbRadius = animatedThumb.toPx()
+            if (glowAlpha > 0.01f) {
+                drawCircle(color.copy(alpha = glowAlpha), thumbRadius + 6.dp.toPx(), thumbCenter)
+            }
+            drawCircle(Color.White, thumbRadius, thumbCenter)
+            drawCircle(color, (thumbRadius - 2.dp.toPx()).coerceAtLeast(2.dp.toPx()), thumbCenter)
+        }
     }
 }

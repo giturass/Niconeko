@@ -5,11 +5,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -25,13 +25,14 @@ import io.ericlee.niconeko.data.creator.CreatorProfileRepository
 import io.ericlee.niconeko.data.creator.FollowState
 import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
+import io.ericlee.niconeko.ui.components.NicoPullToRefreshBox
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.TranslatedVideoCard
 import io.ericlee.niconeko.ui.components.compactCount
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationModel: TranslationViewModel,
     favorites: List<Video>, watchLater: List<Video>, onBack: () -> Unit, onOpen: (Video) -> Unit,
@@ -59,11 +60,16 @@ fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationMod
             layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 4 } == true
         }.distinctUntilChanged().collect { if (it) controller.loadMore() }
     }
-    Scaffold(topBar = {
-        TopAppBar(title = { Text(if (creator.type == CreatorType.Channel) "频道主页" else "UP 主主页") },
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = {
+        MediumFlexibleTopAppBar(
+            title = { Text(if (creator.type == CreatorType.Channel) "频道主页" else "UP 主主页") },
+            scrollBehavior = scrollBehavior,
             navigationIcon = { IconButton(onClick = onBack) { NicoIcon(NicoSymbol.Back, "返回") } })
     }) { insets ->
-        PullToRefreshBox(isRefreshing = state.loading || state.profileLoading,
+        NicoPullToRefreshBox(isRefreshing = state.loading || state.profileLoading,
             onRefresh = controller::refresh, modifier = Modifier.fillMaxSize().padding(insets)) {
             LazyVerticalGrid(GridCells.Adaptive(if (settings.compactCards) 150.dp else 300.dp), state = grid,
                 contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
