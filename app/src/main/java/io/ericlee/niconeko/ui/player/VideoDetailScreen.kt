@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -13,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
@@ -22,7 +25,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -33,10 +38,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.text.HtmlCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.creator.FollowState
 import io.ericlee.niconeko.data.actions.VideoActionState
+import io.ericlee.niconeko.data.recommendations.RelatedVideosRepository
+import io.ericlee.niconeko.data.recommendations.RelatedVideosState
 import io.ericlee.niconeko.ui.creator.CreatorPanel
 import io.ericlee.niconeko.ui.creator.CreatorPresentation
 import io.ericlee.niconeko.data.player.PlaybackService
@@ -44,7 +52,9 @@ import io.ericlee.niconeko.data.translation.TranslationState
 import io.ericlee.niconeko.ui.components.NicoIcon
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.compactCount
+import io.ericlee.niconeko.ui.navigation.DeepLinkTarget
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -77,6 +87,8 @@ fun VideoDetailScreen(
     onToggleLike: () -> Unit = {},
     onRefreshActions: () -> Unit = {},
     onLiveMetadata: (Video) -> Unit = {},
+    onOpenVideo: (Video) -> Unit = {},
+    onOpenDeepLink: (DeepLinkTarget) -> Unit = {},
 ) {
     val context = LocalContext.current
     var liveInfo by remember(video.id) { mutableStateOf(video) }
@@ -98,11 +110,39 @@ fun VideoDetailScreen(
     val description = remember(displayVideo.description) {
         HtmlCompat.fromHtml(displayVideo.description, HtmlCompat.FROM_HTML_MODE_COMPACT).toString().trim()
     }
-    val showChinese = autoTranslate
+    var showOriginal by rememberSaveable(video.id) { mutableStateOf(false) }
+    val showChinese = autoTranslate && !showOriginal
     var detailsExpanded by rememberSaveable(video.id) { mutableStateOf(false) }
     var reload by remember(video.id) { mutableIntStateOf(PlaybackService.currentReloadToken(video.id)) }
     val commentBridge = remember(video.id, reload, sessionCookie) { PlayerCommentBridge() }
     var showingComments by rememberSaveable(video.id) { mutableStateOf(false) }
+    var relatedReload by remember(video.id) { mutableIntStateOf(0) }
+    val relatedRepository = remember { RelatedVideosRepository() }
+    var relatedState by remember(video.id) { mutableStateOf(RelatedVideosState(loading = !video.isLive)) }
+    LaunchedEffect(video.id, video.isLive, sessionCookie, mini, inPictureInPicture, relatedReload) {
+        if (video.isLive || mini || inPictureInPicture) return@LaunchedEffect
+        relatedState = relatedState.copy(loading = true, error = null)
+        try {
+            val items = relatedRepository.load(video.id, sessionCookie)
+            relatedState = RelatedVideosState(videos = items, loading = false, error = null)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            relatedState = relatedState.copy(
+                loading = false,
+                error = error.message ?: "相关推荐加载失败，请稍后重试。",
+            )
+        }
+    }
+    val handleDescriptionAction: (DescriptionLinkAction) -> Unit = { action ->
+        when (action) {
+            is DescriptionLinkAction.SeekTo -> {
+                if (!video.isLive) commentBridge.actions?.seek?.invoke(action.positionMs)
+            }
+            is DescriptionLinkAction.OpenDeepLink -> onOpenDeepLink(action.target)
+            is DescriptionLinkAction.OpenExternalUrl -> openExternalUrl(context, action.url)
+        }
+    }
     var danmaku by rememberDanmakuSettings()
     val effectiveDanmaku = remember(danmaku, translateComments, translateOutgoingToJapanese) {
         danmaku.copy(
@@ -134,10 +174,13 @@ fun VideoDetailScreen(
         },
     ) { innerPadding ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
-            val contentWidth = if (fullscreen || inPictureInPicture) maxWidth else minOf(maxWidth, 900.dp)
+            val useTwoPane = !inPictureInPicture && !fullscreen && !mini && maxWidth >= 840.dp
+            val contentWidth = if (fullscreen || inPictureInPicture || useTwoPane) maxWidth else minOf(maxWidth, 900.dp)
+            val playerWidth = if (useTwoPane) contentWidth * 0.62f else contentWidth
             val playerHeight = if (inPictureInPicture || fullscreen || mini) maxHeight else
-                minOf(contentWidth * 9f / 16f, maxHeight * 0.65f)
-            Column(Modifier.width(contentWidth).fillMaxHeight()) {
+                minOf(playerWidth * 9f / 16f, maxHeight * if (useTwoPane) 0.68f else 0.65f)
+
+            val playerBlock: @Composable (Modifier) -> Unit = { playerModifier ->
                 // Metadata and settings changes never replace the active player.
                 key(video.id, reload, sessionCookie) {
                     NativePlayer(
@@ -167,137 +210,264 @@ fun VideoDetailScreen(
                         onDanmakuChange = { danmaku = it },
                         commentBridge = commentBridge,
                         translationModel = translationModel,
-                        modifier = Modifier.fillMaxWidth().height(playerHeight),
+                        modifier = playerModifier,
                     )
                 }
-                if (!inPictureInPicture && !fullscreen && !mini) {
-                    Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { showingComments = false },
-                            contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Text("简介", color = if (!showingComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            val introColumn: @Composable (Modifier, Boolean) -> Unit = { listModifier, includeRelated ->
+                LazyColumn(
+                    state = introductionScroll,
+                    modifier = listModifier,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item(key = "author") {
+                        if (video.isLive) Text("直播", color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelMedium)
+                        CreatorPanel(displayVideo, creator, follow, onToggleFollow, onRefreshFollow, onLogin, onOpenCreator)
+                    }
+                    item(key = "title") {
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Row(Modifier.fillMaxWidth().combinedClickable(
+                                onClick = { detailsExpanded = !detailsExpanded },
+                                onLongClick = { copyVideoText(context, "视频标题", displayedTitle) },
+                            ),
+                                verticalAlignment = Alignment.Top) {
+                                Text(displayedTitle, style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
+                                    fontWeight = FontWeight.Bold, maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
+                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(top = 5.dp))
+                                if (autoTranslate) {
+                                    TextButton(onClick = { showOriginal = !showOriginal },
+                                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.heightIn(min = 36.dp)) {
+                                        Text(if (showOriginal) "看译文" else "看原文", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                TextButton(onClick = { detailsExpanded = !detailsExpanded },
+                                    contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.heightIn(min = 36.dp)) {
+                                    Text(if (detailsExpanded) "收起" else "展开", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (video.countsKnown && !video.isLive) {
+                                    MetadataCount(NicoSymbol.Play, video.viewCount, "播放")
+                                    MetadataCount(video.likeCount, "点赞") {
+                                        Icon(Icons.Default.Favorite, null, modifier = Modifier.size(14.dp))
+                                    }
+                                    MetadataCount(NicoSymbol.Comment, video.commentCount, "弹幕")
+                                }
+                                video.publishedAt.take(10).takeIf(String::isNotBlank)?.let {
+                                    Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            if (showChinese) TranslationFeedback(
+                                state = titleState, label = "标题", onRetry = { translationModel.retry(displayVideo.title) },
+                            )
                         }
-                        TextButton(onClick = { showingComments = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Text("评论", color = if (showingComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (detailsExpanded) item(key = "description") {
+                        TranslatedDescriptionSection(
+                            video = video,
+                            description = description,
+                            showChinese = showChinese,
+                            translationModel = translationModel,
+                            onLinkAction = handleDescriptionAction,
+                        )
+                    }
+                    if (!video.isLive) item(key = "actions") {
+                        val busy = actionState?.loading == true || actionState?.updating == true
+                        val liked = actionState?.liked == true
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DetailAction(if (liked) "已点赞" else "点赞", onToggleLike,
+                                modifier = Modifier.weight(1f), selected = liked, enabled = !busy) {
+                                Icon(
+                                    Icons.Default.Favorite,
+                                    null,
+                                    tint = if (liked) LIKE_ACTIVE_COLOR.copy(alpha = if (!busy) 1f else 0.38f)
+                                        else LocalContentColor.current,
+                                )
+                            }
+                            DetailAction(if (isFavorite) "已收藏" else "收藏", onToggleFavorite,
+                                modifier = Modifier.weight(1f), selected = isFavorite, enabled = !busy) {
+                                NicoIcon(if (isFavorite) NicoSymbol.Bookmark else NicoSymbol.BookmarkOutline)
+                            }
+                            DetailAction(if (isWatchLater) "已加入" else "稍后看", onToggleWatchLater,
+                                modifier = Modifier.weight(1f), selected = isWatchLater, enabled = !busy) { NicoIcon(NicoSymbol.History) }
+                            DetailAction("分享", { watchUrl?.let { shareVideo(context, displayedTitle, it) } },
+                                modifier = Modifier.weight(1f), enabled = watchUrl != null) { Icon(Icons.Default.Share, null) }
                         }
-                        if (video.isLive) {
-                            TextButton(
-                                onClick = { watchUrl?.let { shareVideo(context, displayedTitle, it) } },
-                                enabled = watchUrl != null,
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) {
-                                Text("分享", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (actionState?.error != null) {
+                            Text(actionState.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = if (actionState.requiresLogin) onLogin else onRefreshActions) {
+                                Text(if (actionState.requiresLogin) "登录" else "重试加载操作状态")
                             }
                         }
-                        Spacer(Modifier.weight(1f))
-                        FilledTonalButton(onClick = { commentBridge.actions?.openComposer?.invoke() },
-                            enabled = commentBridge.actions != null,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("发弹幕") }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    if (showingComments) PlayerCommentList(
-                        comments = commentBridge.state.comments,
-                        loading = commentBridge.state.loading, error = commentBridge.state.error,
-                        onRefresh = { commentBridge.actions?.refresh?.invoke() }, isLive = video.isLive,
-                        onSeek = commentBridge.actions?.seek,
-                        translationModel = translationModel,
-                        translateComments = translateComments,
-                        nicoruBusyIds = commentBridge.state.nicoruBusyIds,
-                        onNicoru = commentBridge.actions?.nicoru,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                    ) else LazyColumn(
-                        state = introductionScroll,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        item(key = "author") {
-                            if (video.isLive) Text("直播", color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelMedium)
-                            CreatorPanel(displayVideo, creator, follow, onToggleFollow, onRefreshFollow, onLogin, onOpenCreator)
+                    if (video.tags.isNotEmpty()) item(key = "tags") {
+                        TranslatedTagsSection(
+                            videoId = video.id,
+                            tags = video.tags,
+                            showChinese = showChinese,
+                            translationModel = translationModel,
+                            onTagClick = onTagClick,
+                        )
+                    }
+                    if (includeRelated && !video.isLive) {
+                        item(key = "related_header") {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(top = 4.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            )
+                            Text(
+                                "相关视频",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
                         }
-                        item(key = "title") {
-                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Row(Modifier.fillMaxWidth().combinedClickable(
-                                    onClick = { detailsExpanded = !detailsExpanded },
-                                    onLongClick = { copyVideoText(context, "视频标题", displayedTitle) },
-                                ),
-                                    verticalAlignment = Alignment.Top) {
-                                    Text(displayedTitle, style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
-                                        fontWeight = FontWeight.Bold, maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
-                                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(top = 5.dp))
-                                    TextButton(onClick = { detailsExpanded = !detailsExpanded },
-                                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.heightIn(min = 36.dp)) {
-                                        Text(if (detailsExpanded) "收起" else "展开", style = MaterialTheme.typography.labelSmall)
-                                    }
+                        if (relatedState.loading && relatedState.videos.isEmpty()) {
+                            item(key = "related_loading") {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                                 }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (video.countsKnown && !video.isLive) {
-                                        MetadataCount(NicoSymbol.Play, video.viewCount, "播放")
-                                        MetadataCount(video.likeCount, "点赞") {
-                                            Icon(Icons.Default.Favorite, null, modifier = Modifier.size(14.dp))
-                                        }
-                                        MetadataCount(NicoSymbol.Comment, video.commentCount, "弹幕")
-                                    }
-                                    video.publishedAt.take(10).takeIf(String::isNotBlank)?.let {
-                                        Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                            }
+                        } else if (relatedState.error != null && relatedState.videos.isEmpty()) {
+                            item(key = "related_error") {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(relatedState.error!!, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    TextButton(onClick = { relatedReload++ }) { Text("重试相关视频") }
                                 }
-                                if (showChinese) TranslationFeedback(
-                                    state = titleState, label = "标题", onRetry = { translationModel.retry(displayVideo.title) },
+                            }
+                        } else {
+                            items(relatedState.videos, key = { "rel_${it.id}" }) { item ->
+                                RelatedVideoRow(
+                                    video = item,
+                                    showChinese = showChinese,
+                                    translationModel = translationModel,
+                                    onClick = { onOpenVideo(item) },
                                 )
                             }
                         }
-                        if (detailsExpanded) item(key = "description") {
-                            TranslatedDescriptionSection(
-                                video = video,
-                                description = description,
-                                showChinese = showChinese,
-                                translationModel = translationModel,
-                            )
-                        }
-                        if (!video.isLive) item(key = "actions") {
-                            val busy = actionState?.loading == true || actionState?.updating == true
-                            val liked = actionState?.liked == true
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                DetailAction(if (liked) "已点赞" else "点赞", onToggleLike,
-                                    modifier = Modifier.weight(1f), selected = liked, enabled = !busy) {
-                                    Icon(
-                                        Icons.Default.Favorite,
-                                        null,
-                                        tint = if (liked) LIKE_ACTIVE_COLOR.copy(alpha = if (!busy) 1f else 0.38f)
-                                            else LocalContentColor.current,
-                                    )
-                                }
-                                DetailAction(if (isFavorite) "已收藏" else "收藏", onToggleFavorite,
-                                    modifier = Modifier.weight(1f), selected = isFavorite, enabled = !busy) {
-                                    NicoIcon(if (isFavorite) NicoSymbol.Bookmark else NicoSymbol.BookmarkOutline)
-                                }
-                                DetailAction(if (isWatchLater) "已加入" else "稍后看", onToggleWatchLater,
-                                    modifier = Modifier.weight(1f), selected = isWatchLater, enabled = !busy) { NicoIcon(NicoSymbol.History) }
-                                DetailAction("分享", { watchUrl?.let { shareVideo(context, displayedTitle, it) } },
-                                    modifier = Modifier.weight(1f), enabled = watchUrl != null) { Icon(Icons.Default.Share, null) }
+                    }
+                }
+            }
+
+            if (useTwoPane) {
+                Row(Modifier.fillMaxSize()) {
+                    Column(Modifier.weight(0.62f).fillMaxHeight()) {
+                        playerBlock(Modifier.fillMaxWidth().height(playerHeight))
+                        introColumn(Modifier.fillMaxWidth().weight(1f), false)
+                    }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    Column(Modifier.weight(0.38f).fillMaxHeight()) {
+                        var rightTabComments by rememberSaveable(video.id) { mutableStateOf(true) }
+                        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { rightTabComments = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text("评论", color = if (rightTabComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                            if (actionState?.error != null) {
-                                Text(actionState.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = if (actionState.requiresLogin) onLogin else onRefreshActions) {
-                                    Text(if (actionState.requiresLogin) "登录" else "重试加载操作状态")
+                            if (!video.isLive) {
+                                TextButton(onClick = { rightTabComments = false },
+                                    contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text("相关视频", color = if (!rightTabComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
+                            Spacer(Modifier.weight(1f))
+                            FilledTonalButton(onClick = { commentBridge.actions?.openComposer?.invoke() },
+                                enabled = commentBridge.actions != null,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("发弹幕") }
                         }
-                        if (video.tags.isNotEmpty()) item(key = "tags") {
-                            TranslatedTagsSection(
-                                videoId = video.id,
-                                tags = video.tags,
-                                showChinese = showChinese,
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        if (rightTabComments || video.isLive) {
+                            PlayerCommentList(
+                                comments = commentBridge.state.comments,
+                                loading = commentBridge.state.loading, error = commentBridge.state.error,
+                                onRefresh = { commentBridge.actions?.refresh?.invoke() }, isLive = video.isLive,
+                                onSeek = commentBridge.actions?.seek,
                                 translationModel = translationModel,
-                                onTagClick = onTagClick,
+                                translateComments = translateComments,
+                                nicoruBusyIds = commentBridge.state.nicoruBusyIds,
+                                onNicoru = commentBridge.actions?.nicoru,
+                                modifier = Modifier.fillMaxWidth().weight(1f),
                             )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                contentPadding = PaddingValues(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (relatedState.loading && relatedState.videos.isEmpty()) {
+                                    item(key = "pane_related_loading") {
+                                        Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                                        }
+                                    }
+                                } else if (relatedState.error != null && relatedState.videos.isEmpty()) {
+                                    item(key = "pane_related_error") {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(relatedState.error!!, style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            TextButton(onClick = { relatedReload++ }) { Text("重试相关视频") }
+                                        }
+                                    }
+                                } else {
+                                    items(relatedState.videos, key = { "pane_rel_${it.id}" }) { item ->
+                                        RelatedVideoRow(
+                                            video = item,
+                                            showChinese = showChinese,
+                                            translationModel = translationModel,
+                                            onClick = { onOpenVideo(item) },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-
+                }
+            } else {
+                Column(Modifier.width(contentWidth).fillMaxHeight()) {
+                    playerBlock(Modifier.fillMaxWidth().height(playerHeight))
+                    if (!inPictureInPicture && !fullscreen && !mini) {
+                        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { showingComments = false },
+                                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text("简介", color = if (!showingComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = { showingComments = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text("评论", color = if (showingComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (video.isLive) {
+                                TextButton(
+                                    onClick = { watchUrl?.let { shareVideo(context, displayedTitle, it) } },
+                                    enabled = watchUrl != null,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    Text("分享", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            FilledTonalButton(onClick = { commentBridge.actions?.openComposer?.invoke() },
+                                enabled = commentBridge.actions != null,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("发弹幕") }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        if (showingComments) PlayerCommentList(
+                            comments = commentBridge.state.comments,
+                            loading = commentBridge.state.loading, error = commentBridge.state.error,
+                            onRefresh = { commentBridge.actions?.refresh?.invoke() }, isLive = video.isLive,
+                            onSeek = commentBridge.actions?.seek,
+                            translationModel = translationModel,
+                            translateComments = translateComments,
+                            nicoruBusyIds = commentBridge.state.nicoruBusyIds,
+                            onNicoru = commentBridge.actions?.nicoru,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                        ) else introColumn(Modifier.fillMaxWidth().weight(1f), true)
+                    }
                 }
             }
         }
@@ -310,18 +480,103 @@ private fun TranslatedDescriptionSection(
     description: String,
     showChinese: Boolean,
     translationModel: TranslationViewModel,
+    onLinkAction: (DescriptionLinkAction) -> Unit,
 ) {
     val descriptionState by remember(description, translationModel) {
         translationModel.stateFor(description)
     }.collectAsStateWithLifecycle()
     val displayedDescription = if (showChinese) descriptionState?.translated ?: description else description
+    val linkColor = MaterialTheme.colorScheme.primary
+    val annotated = remember(displayedDescription, linkColor, video.isLive) {
+        val text = displayedDescription.ifBlank { if (video.isLive) "暂未获取到直播简介" else "暂未获取到视频简介" }
+        buildDescriptionAnnotatedString(text, linkColor, allowSeek = !video.isLive, onAction = onLinkAction)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showChinese && description.isNotBlank()) TranslationFeedback(
             state = descriptionState, label = "简介", onRetry = { translationModel.retry(description) },
         )
         SelectionContainer {
-            Text(displayedDescription.ifBlank { if (video.isLive) "暂未获取到直播简介" else "暂未获取到视频简介" },
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = annotated,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RelatedVideoRow(
+    video: Video,
+    showChinese: Boolean,
+    translationModel: TranslationViewModel,
+    onClick: () -> Unit,
+) {
+    val titleState by remember(video.title, translationModel) {
+        translationModel.stateFor(video.title)
+    }.collectAsStateWithLifecycle()
+    LaunchedEffect(video.id, video.title, showChinese) {
+        if (showChinese && video.title.isNotBlank()) translationModel.translate(video.title)
+    }
+    val displayTitle = if (showChinese) titleState?.translated ?: video.title else video.title
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.width(128.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        ) {
+            if (video.thumbnailUrl.isNotBlank()) {
+                AsyncImage(
+                    model = video.thumbnailUrl,
+                    contentDescription = displayTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (video.durationSeconds > 0) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
+                ) {
+                    Text(
+                        formatDurationSeconds(video.durationSeconds),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                displayTitle,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (video.author.isNotBlank()) {
+                Text(
+                    video.author,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (video.countsKnown) {
+                Text(
+                    "${compactCount(video.viewCount)} 播放 · ${compactCount(video.commentCount)} 弹幕",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -423,6 +678,23 @@ private fun copyVideoText(context: Context, label: String, text: String) {
     clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
     if (android.os.Build.VERSION.SDK_INT < 33) {
         Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun formatDurationSeconds(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val hours = safe / 3600
+    val minutes = (safe % 3600) / 60
+    val seconds = safe % 60
+    return if (hours > 0) String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    else String.format(java.util.Locale.US, "%d:%02d", minutes, seconds)
+}
+
+private fun openExternalUrl(context: Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "没有可打开该链接的应用", Toast.LENGTH_SHORT).show()
     }
 }
 

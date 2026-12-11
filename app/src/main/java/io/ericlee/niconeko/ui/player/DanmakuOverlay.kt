@@ -32,6 +32,11 @@ data class DanmakuSettings(
     val textScale: Float = 1f,
     val areaFraction: Float = 0.5f,
     val density: Float = 0.6f,
+    val speedScale: Float = 1f,
+    val showScroll: Boolean = true,
+    val showTop: Boolean = true,
+    val showBottom: Boolean = true,
+    val showColored: Boolean = true,
     val blockedWords: Set<String> = emptySet(),
     val translateComments: Boolean = false,
     val translateOutgoingToJapanese: Boolean = false,
@@ -48,6 +53,11 @@ fun rememberDanmakuSettings(): MutableState<DanmakuSettings> {
             textScale = preferences.getFloat("textScale", 1f).coerceIn(0.7f, 1.5f),
             areaFraction = preferences.getFloat("areaFraction", 0.5f).coerceIn(0.25f, 1f),
             density = preferences.getFloat("density", 0.6f).coerceIn(0.1f, 1f),
+            speedScale = preferences.getFloat("speedScale", 1f).coerceIn(0.5f, 1.5f),
+            showScroll = preferences.getBoolean("showScroll", true),
+            showTop = preferences.getBoolean("showTop", true),
+            showBottom = preferences.getBoolean("showBottom", true),
+            showColored = preferences.getBoolean("showColored", true),
             blockedWords = preferences.getStringSet("blockedWords", emptySet()).orEmpty().toSet(),
         ))
     }
@@ -59,6 +69,11 @@ fun rememberDanmakuSettings(): MutableState<DanmakuSettings> {
             putFloat("textScale", settings.textScale)
             putFloat("areaFraction", settings.areaFraction)
             putFloat("density", settings.density)
+            putFloat("speedScale", settings.speedScale)
+            putBoolean("showScroll", settings.showScroll)
+            putBoolean("showTop", settings.showTop)
+            putBoolean("showBottom", settings.showBottom)
+            putBoolean("showColored", settings.showColored)
             putStringSet("blockedWords", settings.blockedWords.toSet())
         }
     }
@@ -87,8 +102,14 @@ internal fun layoutDanmaku(
     measureWidth: (String) -> Float,
     checkActive: () -> Unit = {},
     measureStyledWidth: ((String, Float, Int) -> Float)? = null,
+    scrollDurationMs: Float = 7000f,
+    showScroll: Boolean = true,
+    showTop: Boolean = true,
+    showBottom: Boolean = true,
+    showColored: Boolean = true,
 ): List<LaidOutComment> {
     if (comments.isEmpty() || viewportWidth <= 0f || lanes <= 0) return emptyList()
+    val effectiveScrollDurationMs = scrollDurationMs.coerceIn(3000f, 15000f)
     val densityThreshold = (density * 100).toInt()
     val hasBlockedWords = blockedWords.isNotEmpty()
     val filtered = ArrayList<DanmakuComment>(comments.size)
@@ -98,6 +119,12 @@ internal fun layoutDanmaku(
         if (i and 255 == 0) checkActive()
         val c = comments[i]
         if (c.body.isBlank() || c.body.length > 160 || c.score < -10000) continue
+        val positionCmd = commentCommandPosition(c.commands)
+        if (positionCmd == "ue" && !showTop) continue
+        if (positionCmd == "shita" && !showBottom) continue
+        if (positionCmd != "ue" && positionCmd != "shita" && !showScroll) continue
+        val colorRgb = commentCommandColor(c.commands) and 0x00FFFFFF
+        if (!showColored && colorRgb != 0xFFFFFF) continue
         if (densityThreshold < 100 && (c.id.hashCode().toLong().and(0x7FFFFFFF) % 100) >= densityThreshold) continue
         if (hasBlockedWords && blockedWords.any { c.body.contains(it, ignoreCase = true) }) continue
         if (c.positionMs < previousPositionMs) isSorted = false
@@ -137,10 +164,10 @@ internal fun layoutDanmaku(
                         val last = prior[occupiedLane]
                         if (last == null) true else {
                             val elapsed = comment.positionMs - last.positionMs
-                            val previousSpeed = (viewportWidth + last.width) / 7000f
-                            val speed = (viewportWidth + measured) / 7000f
+                            val previousSpeed = (viewportWidth + last.width) / effectiveScrollDurationMs
+                            val speed = (viewportWidth + measured) / effectiveScrollDurationMs
                             val gap = previousSpeed * elapsed - last.width
-                            val remaining = (7000 - elapsed).coerceAtLeast(0)
+                            val remaining = (effectiveScrollDurationMs - elapsed).coerceAtLeast(0f)
                             val spacing = textSize * maxOf(sizeScale, last.sizeScale)
                             gap >= spacing && (speed <= previousSpeed || gap - (speed - previousSpeed) * remaining >= spacing)
                         }
@@ -170,6 +197,32 @@ internal fun layoutDanmaku(
             }
         }
     }
+}
+
+internal fun hasActiveDanmaku(layout: List<LaidOutComment>, positionMs: Long, scrollDurationMs: Long): Boolean {
+    if (layout.isEmpty()) return false
+    val lookback = maxOf(scrollDurationMs, 4000L)
+    val first = lowerBoundByPositionMs(layout, positionMs - lookback)
+    for (index in first until layout.size) {
+        val item = layout[index]
+        val elapsed = positionMs - item.positionMs
+        if (elapsed < 0L) return false
+        val maxAge = if (item.fixed == 0) scrollDurationMs else 4000L
+        if (elapsed <= maxAge) return true
+    }
+    return false
+}
+
+internal fun danmakuYPosition(
+    fixed: Int,
+    lane: Int,
+    laneSpan: Int,
+    laneHeight: Float,
+    viewportHeight: Float,
+): Float = if (fixed == 2) {
+    (viewportHeight - lane * laneHeight - 10f).coerceAtLeast(laneHeight)
+} else {
+    (lane + laneSpan) * laneHeight
 }
 
 internal fun lowerBoundByPositionMs(layout: List<LaidOutComment>, targetMs: Long): Int {
@@ -265,10 +318,21 @@ fun DanmakuOverlay(
         val height = with(density) { maxHeight.toPx() }
         val laneHeight = textSize * 1.45f
         val lanes = (height * settings.areaFraction / laneHeight).toInt().coerceIn(1, 12)
+        val scrollDurationMs = (7000f / settings.speedScale.coerceIn(0.5f, 1.5f))
+        val scrollDurationLong = scrollDurationMs.toLong()
+        val filterKey = remember(
+            settings.blockedWords, settings.density, textSize,
+            settings.speedScale, settings.showScroll, settings.showTop, settings.showBottom, settings.showColored,
+        ) {
+            listOf(
+                settings.blockedWords, settings.density, textSize,
+                settings.speedScale, settings.showScroll, settings.showTop, settings.showBottom, settings.showColored,
+            )
+        }
         val layout by produceState(
             initialValue = emptyList<LaidOutComment>(),
             key1 = comments,
-            key2 = Triple(settings.blockedWords, settings.density, textSize),
+            key2 = filterKey,
             key3 = width to lanes,
         ) {
             if (comments.isEmpty() || width <= 0f || lanes <= 0) {
@@ -294,21 +358,47 @@ fun DanmakuOverlay(
                         measuringPaint.typeface = typefaces[font]
                         measuringPaint.measureText(text)
                     },
+                    scrollDurationMs = scrollDurationMs,
+                    showScroll = settings.showScroll,
+                    showTop = settings.showTop,
+                    showBottom = settings.showBottom,
+                    showColored = settings.showColored,
                 )
             }
         }
-        // Invalidate drawing at display refresh rate only while playing with visible comments.
+        // Invalidate drawing at display refresh rate only while visible comments are on screen;
+        // otherwise sleep in short intervals until the next comment window approaches.
         val frame = remember { mutableLongStateOf(0L) }
         val hasComments = layout.isNotEmpty()
-        LaunchedEffect(isPlaying, hasComments) {
-            if (isPlaying && hasComments) {
-                while (isActive) withFrameNanos { frame.longValue = it }
-            }
-        }
         val currentTranslateText by rememberUpdatedState(translateText)
         val currentRequestTranslationBatch by rememberUpdatedState(onRequestTranslationBatch)
         val currentPositionProvider by rememberUpdatedState(positionProvider)
         val currentPausedPositionProvider by rememberUpdatedState(pausedPositionProvider)
+        LaunchedEffect(isPlaying, hasComments, layout, scrollDurationLong) {
+            if (isPlaying && hasComments) {
+                var wasActive = true
+                while (isActive) {
+                    val pos = currentPositionProvider()
+                    val activeNow = hasActiveDanmaku(layout, pos, scrollDurationLong)
+                    if (activeNow) {
+                        wasActive = true
+                        withFrameNanos { frame.longValue = it }
+                    } else {
+                        if (wasActive) {
+                            wasActive = false
+                            withFrameNanos { frame.longValue = it }
+                        }
+                        val nextIndex = lowerBoundByPositionMs(layout, pos)
+                        val waitMs = if (nextIndex < layout.size) {
+                            (layout[nextIndex].positionMs - pos - 32L).coerceIn(32L, 250L)
+                        } else {
+                            250L
+                        }
+                        delay(waitMs)
+                    }
+                }
+            }
+        }
         DisposableEffect(Unit) {
             onDispose { currentRequestTranslationBatch?.invoke(emptyList()) }
         }
@@ -344,7 +434,7 @@ fun DanmakuOverlay(
             strokePaint.color = alphaMask
             strokePaint.strokeWidth = strokeWidth
             // Lower-bound binary search skips history without missing duplicate timestamps at the boundary.
-            val first = lowerBoundByPositionMs(layout, mediaPosition - 7000)
+            val first = lowerBoundByPositionMs(layout, mediaPosition - maxOf(scrollDurationLong, 4000L))
             val nativeCanvas = drawContext.canvas.nativeCanvas
             val translator = if (settings.translateComments) translateText else null
             if (translator != null && (cachedRevision != revision || cachedTextSize != textSize || cachedBlockedWords != settings.blockedWords)) {
@@ -359,7 +449,7 @@ fun DanmakuOverlay(
                 val item = layout[index]
                 val elapsed = mediaPosition - item.positionMs
                 if (elapsed < 0) break
-                if (elapsed > if (item.fixed == 0) 7000 else 4000) continue
+                if (elapsed > if (item.fixed == 0) scrollDurationLong else 4000L) continue
                 if (lastSizeScale != item.sizeScale) {
                     val scaledSize = textSize * item.sizeScale
                     fillPaint.textSize = scaledSize
@@ -407,9 +497,8 @@ fun DanmakuOverlay(
                 }
                 fillPaint.color = alphaMask or item.colorRgb
                 val x = if (item.fixed != 0) (size.width - drawWidth) / 2f else
-                    size.width - (size.width + drawWidth) * (elapsed / 7000f)
-                val y = if (item.fixed == 2) size.height * settings.areaFraction - item.lane * laneHeight - 10f
-                    else (item.lane + item.laneSpan) * laneHeight
+                    size.width - (size.width + drawWidth) * (elapsed / scrollDurationMs)
+                val y = danmakuYPosition(item.fixed, item.lane, item.laneSpan, laneHeight, size.height)
                 nativeCanvas.drawText(drawText, x, y, strokePaint)
                 nativeCanvas.drawText(drawText, x, y, fillPaint)
             }
@@ -417,6 +506,7 @@ fun DanmakuOverlay(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -428,11 +518,24 @@ fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) 
         Slider(settings.opacity, { onChange(settings.copy(opacity = it)) }, valueRange = 0.2f..1f)
         Text("字号 ${(settings.textScale * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
         Slider(settings.textScale, { onChange(settings.copy(textScale = it)) }, valueRange = 0.7f..1.5f)
+        Text("滚动速度 ${(settings.speedScale * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+        Slider(settings.speedScale, { onChange(settings.copy(speedScale = it)) }, valueRange = 0.5f..1.5f)
         Text("密度 ${(settings.density * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
         Slider(settings.density, { onChange(settings.copy(density = it)) }, valueRange = 0.1f..1f)
         Text("显示区域 ${(settings.areaFraction * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
         Slider(settings.areaFraction, { onChange(settings.copy(areaFraction = it)) }, valueRange = 0.25f..1f, steps = 2)
+        Text("弹幕类型", style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FilterChip(settings.showScroll, { onChange(settings.copy(showScroll = !settings.showScroll)) }, label = { Text("滚动") })
+            FilterChip(settings.showTop, { onChange(settings.copy(showTop = !settings.showTop)) }, label = { Text("顶部") })
+            FilterChip(settings.showBottom, { onChange(settings.copy(showBottom = !settings.showBottom)) }, label = { Text("底部") })
+            FilterChip(settings.showColored, { onChange(settings.copy(showColored = !settings.showColored)) }, label = { Text("彩色") })
+        }
         var words by remember { mutableStateOf(settings.blockedWords.joinToString("，")) }
+        LaunchedEffect(settings.blockedWords) {
+            val parsed = words.split(',', '，', '\n').map(String::trim).filter(String::isNotEmpty).toSet()
+            if (parsed != settings.blockedWords) words = settings.blockedWords.joinToString("，")
+        }
         OutlinedTextField(words, {
             words = it
             onChange(settings.copy(blockedWords = it.split(',', '，', '\n').map(String::trim).filter(String::isNotEmpty).toSet()))

@@ -82,11 +82,36 @@ class TranslationRepository(
     fun isCustomEndpoint(): Boolean = apiConfig.isCustomEndpoint
 
     fun updateApiConfig(config: TranslationApiConfig): Boolean {
-        val normalized = TranslationApiConfig(config.normalizedEndpoint, config.normalizedApiKey)
+        val normalized = TranslationApiConfig(
+            endpoint = config.normalizedEndpoint,
+            apiKey = config.normalizedApiKey,
+            model = config.normalizedModel,
+        )
         if (apiConfig == normalized) return false
         apiConfig = normalized
         retryAt = 0L
         return true
+    }
+
+    /** Sends a minimal non-cached probe request against the supplied draft API config. */
+    suspend fun testConnection(config: TranslationApiConfig): String = withContext(Dispatchers.IO) {
+        val normalized = TranslationApiConfig(
+            endpoint = config.normalizedEndpoint,
+            apiKey = config.normalizedApiKey,
+            model = config.normalizedModel,
+        )
+        val targetEndpoint = normalized.resolvedEndpointOrNull(endpoint)
+            ?: throw TranslationException("自定义翻译请求地址无效，请在设置中检查。")
+        normalized.apiKeyError()?.let { throw TranslationException(it) }
+        normalized.modelError()?.let { throw TranslationException(it) }
+        val payload = buildChatPayload(
+            config = normalized,
+            systemPrompt = TranslationTarget.Chinese.systemPrompt,
+            prompt = TranslationTarget.Chinese.userPromptPrefix + "こんにちは",
+            maxTokens = 64,
+        )
+        val request = buildChatRequest(targetEndpoint, normalized, payload)
+        parseTranslation(client.newCall(request).awaitBody(normalized))
     }
 
     /** Non-blocking memory cache lookup so UI can show cached translations without queueing work. */
@@ -184,40 +209,62 @@ class TranslationRepository(
         // Nonlinguistic URL-only paragraphs never need a network request.
         if (URL_PATTERN.replace(text, "").isBlank()) return text
         val prompt = target.userPromptPrefix + text
-        val payload = buildJsonObject {
-            put("model", MODEL)
-            put("messages", buildJsonArray {
-                add(buildJsonObject {
-                    put("role", "system")
-                    put("content", target.systemPrompt)
-                })
-                add(buildJsonObject { put("role", "user"); put("content", prompt) })
-            })
-            put("temperature", 0)
-            put("max_tokens", 4096)
-            put("stream", false)
-            put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
-        }
         val config = apiConfig
         val targetEndpoint = config.resolvedEndpointOrNull(endpoint)
             ?: throw TranslationException("自定义翻译请求地址无效，请在设置中检查。")
         if (config.apiKeyError() != null) {
             throw TranslationException("自定义翻译 API Key 格式无效，请在设置中检查。")
         }
+        if (config.modelError() != null) {
+            throw TranslationException("自定义翻译模型名称格式无效，请在设置中检查。")
+        }
+        val payload = buildChatPayload(config, target.systemPrompt, prompt)
+        val request = buildChatRequest(targetEndpoint, config, payload)
+        val result = parseTranslation(client.newCall(request).awaitBody(config))
+        if (originalUrls.any { !result.contains(it) }) {
+            throw TranslationException("译文未能保留原文链接，请重试或查看原文。")
+        }
+        return result
+    }
+
+    private fun buildChatPayload(
+        config: TranslationApiConfig,
+        systemPrompt: String,
+        prompt: String,
+        maxTokens: Int = 4096,
+    ): JsonObject = buildJsonObject {
+        put("model", config.resolvedModel(MODEL))
+        put("messages", buildJsonArray {
+            add(buildJsonObject {
+                put("role", "system")
+                put("content", systemPrompt)
+            })
+            add(buildJsonObject { put("role", "user"); put("content", prompt) })
+        })
+        put("temperature", 0)
+        put("max_tokens", maxTokens)
+        put("stream", false)
+        // Bilibili's hosted Index-Translate accepts chat_template_kwargs; standard OpenAI-compatible
+        // endpoints may reject unknown fields with HTTP 400.
+        if (!config.isCustomEndpoint) {
+            put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
+        }
+    }
+
+    private fun buildChatRequest(
+        targetEndpoint: HttpUrl,
+        config: TranslationApiConfig,
+        payload: JsonObject,
+    ): Request {
         val requestBuilder = Request.Builder().url(targetEndpoint)
             .header("User-Agent", ClientIdentity.USER_AGENT)
             .header("Accept", "application/json")
         if (config.hasApiKey) {
             requestBuilder.header("Authorization", "Bearer ${config.normalizedApiKey}")
         }
-        val request = requestBuilder
+        return requestBuilder
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
-        val result = parseTranslation(client.newCall(request).awaitBody(config))
-        if (originalUrls.any { !result.contains(it) }) {
-            throw TranslationException("译文未能保留原文链接，请重试或查看原文。")
-        }
-        return result
     }
 
     private suspend fun translateBatchChunk(
@@ -242,35 +289,17 @@ class TranslationRepository(
                 append('[').append(index + 1).append("] ").append(sanitized).append('\n')
             }
         }
-        val payload = buildJsonObject {
-            put("model", MODEL)
-            put("messages", buildJsonArray {
-                add(buildJsonObject {
-                    put("role", "system")
-                    put("content", systemPrompt)
-                })
-                add(buildJsonObject { put("role", "user"); put("content", prompt) })
-            })
-            put("temperature", 0)
-            put("max_tokens", 4096)
-            put("stream", false)
-            put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
-        }
         val config = apiConfig
         val targetEndpoint = config.resolvedEndpointOrNull(endpoint)
             ?: throw TranslationException("自定义翻译请求地址无效，请在设置中检查。")
         if (config.apiKeyError() != null) {
             throw TranslationException("自定义翻译 API Key 格式无效，请在设置中检查。")
         }
-        val requestBuilder = Request.Builder().url(targetEndpoint)
-            .header("User-Agent", ClientIdentity.USER_AGENT)
-            .header("Accept", "application/json")
-        if (config.hasApiKey) {
-            requestBuilder.header("Authorization", "Bearer ${config.normalizedApiKey}")
+        if (config.modelError() != null) {
+            throw TranslationException("自定义翻译模型名称格式无效，请在设置中检查。")
         }
-        val request = requestBuilder
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
+        val payload = buildChatPayload(config, systemPrompt, prompt)
+        val request = buildChatRequest(targetEndpoint, config, payload)
         val raw = parseTranslation(client.newCall(request).awaitBody(config))
         val parsed = parseBatchTranslation(raw, items.size)
         if (parsed.isEmpty()) {

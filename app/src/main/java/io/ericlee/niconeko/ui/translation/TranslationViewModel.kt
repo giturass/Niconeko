@@ -76,5 +76,17 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    suspend fun testApiConnection(config: TranslationApiConfig): Result<String> = try {
+        Result.success(repository.testConnection(config))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: TranslationException) {
+        Result.failure(error)
+    } catch (_: SocketTimeoutException) {
+        Result.failure(TranslationException("连接测试超时，请检查网络或接口地址。"))
+    } catch (_: Exception) {
+        Result.failure(TranslationException("无法连接到目标翻译服务，请检查地址与网络。"))
+    }
+
     fun clearCache() = coordinator.clearCache()
 }

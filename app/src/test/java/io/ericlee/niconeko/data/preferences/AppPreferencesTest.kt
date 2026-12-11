@@ -57,20 +57,25 @@ class AppPreferencesTest {
 
     @Test fun `custom translation api config is trimmed persisted and resettable`() {
         val storage = MemoryPreferences()
-        val preferences = AppPreferences(storage)
-        preferences.setTranslationApi("  https://translate.example.com/v1/chat/completions  ", "  sk-secret-123  ")
-        val restored = AppPreferences(storage).settings.value.translationApi
+        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val secretStore = EncryptedSecretStore(storage, "translation_api_key_enc", "test-aad".toByteArray(), keyProvider = { key })
+        val preferences = AppPreferences(storage, secretStore)
+        preferences.setTranslationApi("  https://translate.example.com/v1/chat/completions  ", "  sk-secret-123  ", "  gpt-4o-mini  ")
+        val restored = AppPreferences(storage, secretStore).settings.value.translationApi
         assertEquals(
-            TranslationApiConfig("https://translate.example.com/v1/chat/completions", "sk-secret-123"),
+            TranslationApiConfig("https://translate.example.com/v1/chat/completions", "sk-secret-123", "gpt-4o-mini"),
             restored,
         )
         assertFalse(restored.toString().contains("sk-secret-123"))
         assertFalse(restored.toString().contains("translate.example.com"))
-
-        preferences.setTranslationApi("   ", "")
-        assertEquals(TranslationApiConfig(), AppPreferences(storage).settings.value.translationApi)
-        assertFalse(storage.contains("translation_api_url"))
         assertFalse(storage.contains("translation_api_key"))
+
+        preferences.setTranslationApi("   ", "", "  ")
+        assertEquals(TranslationApiConfig(), AppPreferences(storage, secretStore).settings.value.translationApi)
+        assertFalse(storage.contains("translation_api_url"))
+        assertFalse(storage.contains("translation_api_model"))
+        assertFalse(storage.contains("translation_api_key"))
+        assertFalse(storage.contains("translation_api_key_enc"))
     }
 
     @Test fun `comment translation preferences default to false and survive recreation`() {

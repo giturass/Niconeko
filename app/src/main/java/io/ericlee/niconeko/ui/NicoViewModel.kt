@@ -87,7 +87,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     private var selectedCreator: Creator? = null
     val follow = followController.state
     private var accountJob: Job? = null
-    private var activePage = ""
+    private var activePage: AppPage = AppPage.None
     private var homePaused = false
     private var searchRequested = false
     private val genresRepository = GenresRepository()
@@ -140,7 +140,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
                 liveController.accountChanged(snapshot.revision, snapshot.hasSession)
                 recommendationsController.accountChanged(snapshot.revision, snapshot.hasSession)
                 historyController.accountChanged(snapshot.revision, snapshot.hasSession)
-                if (activePage == "Home" && !homePaused) {
+                if (activePage == AppPage.Home && !homePaused) {
                     if (snapshot.hasSession) {
                         controller.cancel()
                         recommendationsController.activate()
@@ -151,7 +151,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 activityController.reset()
                 followController.select(selectedCreator, snapshot.revision, snapshot.hasSession)
-                if (activePage == "Activity" && snapshot.hasSession) activityController.refresh()
+                if (activePage == AppPage.Activity && snapshot.hasSession) activityController.refresh()
             }
         }
     }
@@ -227,16 +227,16 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         accountJob?.cancel()
         accountRepository.logout()
     }
-    fun activatePage(page: String) {
+    fun activatePage(page: AppPage) {
         activePage = page
         val currentAccount = account.value
-        if (page != "Home") { controller.cancel(); recommendationsController.cancel() }
-        if (page != "Search") searchController.cancel()
-        if (page != "Ranking") rankingController.cancel()
-        if (page != "Activity") activityController.cancel()
-        if (page != "Live") liveController.cancel()
+        if (page != AppPage.Home) { controller.cancel(); recommendationsController.cancel() }
+        if (page != AppPage.Search) searchController.cancel()
+        if (page != AppPage.Ranking) rankingController.cancel()
+        if (page != AppPage.Activity) activityController.cancel()
+        if (page != AppPage.Live) liveController.cancel()
         when (page) {
-            "Home" -> {
+            AppPage.Home -> {
                 homePaused = false
                 if (currentAccount.hasSession) {
                     controller.cancel()
@@ -247,11 +247,12 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
                     if (controller.state.value.videos.isEmpty() && !controller.state.value.loading) controller.refresh()
                 }
             }
-            "Ranking" -> if (ranking.value.videos.isEmpty() && !ranking.value.loading) rankingController.refresh()
-            "Activity" -> if (account.value.hasSession && activities.value.activities.isEmpty() && !activities.value.loading) activityController.refresh()
-            "Search" -> if (searchRequested && searchFeed.value.videos.isEmpty() && !searchFeed.value.loading) searchController.refresh()
-            "Live" -> resumeLive()
-            "My" -> refreshAccountSocial()
+            AppPage.Ranking -> if (ranking.value.videos.isEmpty() && !ranking.value.loading) rankingController.refresh()
+            AppPage.Activity -> if (account.value.hasSession && activities.value.activities.isEmpty() && !activities.value.loading) activityController.refresh()
+            AppPage.Search -> if (searchRequested && searchFeed.value.videos.isEmpty() && !searchFeed.value.loading) searchController.refresh()
+            AppPage.Live -> resumeLive()
+            AppPage.My -> refreshAccountSocial()
+            else -> Unit
         }
     }
     fun selectRankingTerm(term: RankingTerm) = rankingController.selectTerm(term)
@@ -266,7 +267,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     private fun onFollowChanged() {
         refreshAccountSocial()
         activityController.reset()
-        if (activePage == "Activity" && account.value.hasSession) activityController.refresh()
+        if (activePage == AppPage.Activity && account.value.hasSession) activityController.refresh()
     }
 
     fun selectCreator(creator: Creator?) {
@@ -321,7 +322,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun loadMore() { if (account.value.hasSession) recommendationsController.loadMore() else controller.loadMore() }
     fun cancelHome() { homePaused = true; controller.cancel(); recommendationsController.cancel() }
-    fun resumeHome() { if (activePage == "Home") activatePage("Home") }
+    fun resumeHome() { if (activePage == AppPage.Home) activatePage(AppPage.Home) }
     fun selectVideoActions(video: Video?) {
         actionController.accountChanged(account.value.revision, account.value.hasSession)
         actionController.select(video)
@@ -377,7 +378,8 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun setTranslateComments(enabled: Boolean) = preferences.setTranslateComments(enabled)
     fun setTranslateOutgoingToJapanese(enabled: Boolean) = preferences.setTranslateOutgoingToJapanese(enabled)
     fun setCompactCards(enabled: Boolean) = preferences.setCompactCards(enabled)
-    fun setTranslationApi(endpoint: String, apiKey: String) = preferences.setTranslationApi(endpoint, apiKey)
+    fun setTranslationApi(endpoint: String, apiKey: String, model: String = "") =
+        preferences.setTranslationApi(endpoint, apiKey, model)
 }
 
 data class GenresState(val items: List<VideoGenre> = emptyList(), val loading: Boolean = false, val error: String? = null)

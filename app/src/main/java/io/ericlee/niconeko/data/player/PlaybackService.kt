@@ -8,6 +8,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Binder
 import android.os.IBinder
 import android.os.SystemClock
@@ -26,6 +27,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import androidx.media3.session.MediaSession
@@ -221,6 +223,9 @@ internal class PlaybackSession(
     var repository: PlaybackRepository = liveRepository?.let(::LivePlaybackAdapter) ?: GuestPlaybackRepository(sessionCookie = cookie)
         private set
     private val preferences = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+    private val positionStore = PlaybackPositionStore(preferences)
+    private val vodRecovery = if (!isLive) VodPlaybackRecovery(SystemClock::elapsedRealtime) else null
+    private var vodRecoverJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableLoadState = MutableStateFlow(PlaybackLoadState())
     val loadState = mutableLoadState.asStateFlow()
@@ -293,13 +298,19 @@ internal class PlaybackSession(
             addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     liveRecovery?.onPlayingChanged(isPlaying)
+                    vodRecovery?.onPlayingChanged(isPlaying)
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     if (closed) return
                     val failure = liveMediaFailure(error)
                     if (isLive) {
                         if (!mutableLoadState.value.reconnecting) liveRecovery?.recover(failure)
-                    } else mutableLoadState.value = mutableLoadState.value.copy(error = failure.message)
+                    } else if (!mutableLoadState.value.reconnecting && vodRecovery?.shouldRecover(failure) == true &&
+                        vodRecovery.tryConsumeAttempt()) {
+                        recoverVodPlayback()
+                    } else {
+                        mutableLoadState.value = mutableLoadState.value.copy(error = failure.message, reconnecting = false)
+                    }
                 }
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { savePosition() }
                 override fun onPlaybackStateChanged(playbackState: Int) { savePosition() }
@@ -314,7 +325,11 @@ internal class PlaybackSession(
                 val source = repository.resolve(videoId)
                 ensureActive()
                 mutableLoadState.value = PlaybackLoadState(source)
-                player.setMediaItem(mediaItem(source), preferences.getLong(videoId, 0L).coerceAtLeast(0L))
+                val resumePositionMs = positionStore.get(videoId)
+                val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(repository.client))
+                    .setAllowChunklessPreparation(true)
+                    .createMediaSource(mediaItem(source))
+                player.setMediaSource(mediaSource, resumePositionMs)
                 // Preserve pause commands issued while authorization was still loading.
                 onAuthorizationFinished(true)
                 player.prepare()
@@ -330,6 +345,50 @@ internal class PlaybackSession(
             while (true) {
                 delay(5_000)
                 if (player.isPlaying) savePosition()
+            }
+        }
+    }
+
+    /** Silently re-authorizes an expired VOD HLS session and resumes from the last playback position. */
+    private fun recoverVodPlayback() {
+        if (closed || isLive) return
+        val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+            .takeIf { it > 0L } ?: positionStore.get(videoId)
+        val shouldPlay = player.playWhenReady
+        vodRecoverJob?.cancel()
+        mutableLoadState.value = mutableLoadState.value.copy(error = null, reconnecting = true)
+        onAuthorizationStarted()
+        vodRecoverJob = scope.launch {
+            val previousRepository = repository
+            val nextRepository = GuestPlaybackRepository(sessionCookie = cookie)
+            try {
+                val source = nextRepository.resolve(videoId)
+                ensureActive()
+                if (closed) {
+                    nextRepository.close()
+                    return@launch
+                }
+                repository = nextRepository
+                previousRepository.close()
+                mutableLoadState.value = PlaybackLoadState(source = source, error = null, reconnecting = false)
+                val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(nextRepository.client))
+                    .setAllowChunklessPreparation(true)
+                    .createMediaSource(mediaItem(source))
+                player.setMediaSource(mediaSource, resumePositionMs)
+                player.playWhenReady = shouldPlay
+                onAuthorizationFinished(true)
+                player.prepare()
+            } catch (cancelled: CancellationException) {
+                nextRepository.close()
+                throw cancelled
+            } catch (failure: Exception) {
+                nextRepository.close()
+                onAuthorizationFinished(false)
+                mutableLoadState.value = mutableLoadState.value.copy(
+                    error = if (failure is PlaybackUnavailable || failure is LivePlaybackException) failure.message
+                    else "播放授权已过期且自动刷新失败，请点击重试。",
+                    reconnecting = false,
+                )
             }
         }
     }
@@ -379,13 +438,26 @@ internal class PlaybackSession(
         }
     }
 
-    private fun mediaItem(source: PlaybackSource): MediaItem = MediaItem.Builder().setMediaId(videoId).setUri(source.url)
-        .setMimeType(MimeTypes.APPLICATION_M3U8)
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(source.title ?: currentTitle).build())
-        .apply {
-            if (isLive) setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
-                .setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
-        }.build()
+    private fun mediaItem(source: PlaybackSource): MediaItem {
+        val artworkUri = video.thumbnailUrl.trim()
+            .takeIf { it.isNotEmpty() && it.toHttpUrlOrNull()?.isHttps == true }
+            ?.let(Uri::parse)
+        val artist = (source.providerName ?: video.author).trim().takeIf(String::isNotEmpty)
+        val metadata = MediaMetadata.Builder()
+            .setTitle(source.title ?: currentTitle)
+            .apply {
+                if (artist != null) setArtist(artist)
+                if (artworkUri != null) setArtworkUri(artworkUri)
+            }
+            .build()
+        return MediaItem.Builder().setMediaId(videoId).setUri(source.url)
+            .setMimeType(MimeTypes.APPLICATION_M3U8)
+            .setMediaMetadata(metadata)
+            .apply {
+                if (isLive) setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
+                    .setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
+            }.build()
+    }
 
     private fun installLiveSource(live: LivePlaybackRepository, source: LivePlaybackSource) {
         val playbackSource = source.asPlaybackSource()
@@ -457,13 +529,14 @@ internal class PlaybackSession(
     fun savePosition() {
         if (isLive || closed || player.isReleased || player.mediaItemCount == 0) return
         val position = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition.coerceAtLeast(0L)
-        preferences.edit { putLong(videoId, position) }
+        positionStore.put(videoId, position)
     }
 
     fun close() {
         if (closed) return
         savePosition()
         closed = true
+        vodRecoverJob?.cancel()
         liveRecovery?.close()
         scope.cancel()
         player.release()

@@ -31,6 +31,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="www.nicovideo.jp" android:pathPrefix="/watch/" />
+                <data android:host="nicovideo.jp" android:pathPrefix="/watch/" />
+                <data android:host="sp.nicovideo.jp" android:pathPrefix="/watch/" />
+                <data android:host="www.nicovideo.jp" android:pathPrefix="/user/" />
+                <data android:host="nicovideo.jp" android:pathPrefix="/user/" />
+                <data android:host="sp.nicovideo.jp" android:pathPrefix="/user/" />
+                <data android:host="live.nicovideo.jp" android:pathPrefix="/watch/" />
+                <data android:host="sp.live.nicovideo.jp" android:pathPrefix="/watch/" />
+                <data android:host="nico.ms" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

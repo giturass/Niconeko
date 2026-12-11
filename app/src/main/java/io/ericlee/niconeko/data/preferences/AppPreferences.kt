@@ -13,7 +13,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /** Local appearance, browsing preferences and bounded search history. */
-class AppPreferences(private val preferences: SharedPreferences) {
+class AppPreferences internal constructor(
+    private val preferences: SharedPreferences,
+    private val apiKeyStore: SecretStore,
+) {
+    constructor(preferences: SharedPreferences) : this(
+        preferences = preferences,
+        apiKeyStore = defaultTranslationKeyStore(preferences),
+    )
+
     private val json = Json { ignoreUnknownKeys = true }
     private val mutableSearchHistory = MutableStateFlow(readSearchHistory())
     private val mutableSettings = MutableStateFlow(
@@ -23,7 +31,7 @@ class AppPreferences(private val preferences: SharedPreferences) {
             dynamicColor = preferences.getBoolean("dynamic_color", true),
             autoTranslate = preferences.getBoolean("auto_translate", true),
             compactCards = preferences.getBoolean("compact_cards", true),
-            translationApi = readTranslationApiConfig(preferences),
+            translationApi = readTranslationApiConfig(preferences, apiKeyStore),
             translateComments = preferences.getBoolean(KEY_TRANSLATE_COMMENTS, false),
             translateOutgoingToJapanese = preferences.getBoolean(KEY_TRANSLATE_OUTGOING_TO_JAPANESE, false),
         ),
@@ -85,26 +93,55 @@ class AppPreferences(private val preferences: SharedPreferences) {
         mutableSettings.value = mutableSettings.value.copy(dynamicColor = enabled)
     }
 
-    fun setTranslationApi(endpoint: String, apiKey: String) {
-        val config = TranslationApiConfig(endpoint = endpoint.trim(), apiKey = apiKey.trim())
+    fun setTranslationApi(endpoint: String, apiKey: String, model: String = "") {
+        val config = TranslationApiConfig(
+            endpoint = endpoint.trim(),
+            apiKey = apiKey.trim(),
+            model = model.trim(),
+        )
         preferences.edit {
             if (config.isCustomEndpoint) putString(KEY_TRANSLATION_API_URL, config.normalizedEndpoint)
             else remove(KEY_TRANSLATION_API_URL)
-            if (config.hasApiKey) putString(KEY_TRANSLATION_API_KEY, config.normalizedApiKey)
-            else remove(KEY_TRANSLATION_API_KEY)
+            if (config.hasCustomModel) putString(KEY_TRANSLATION_API_MODEL, config.normalizedModel)
+            else remove(KEY_TRANSLATION_API_MODEL)
+            remove(KEY_LEGACY_TRANSLATION_API_KEY)
         }
+        runCatching { apiKeyStore.write(config.normalizedApiKey.ifEmpty { null }) }
         mutableSettings.value = mutableSettings.value.copy(translationApi = config)
     }
 
     companion object {
         private const val KEY_TRANSLATION_API_URL = "translation_api_url"
-        private const val KEY_TRANSLATION_API_KEY = "translation_api_key"
+        private const val KEY_TRANSLATION_API_MODEL = "translation_api_model"
+        private const val KEY_LEGACY_TRANSLATION_API_KEY = "translation_api_key"
+        private const val KEY_ENCRYPTED_TRANSLATION_API_KEY = "translation_api_key_enc"
+        private val TRANSLATION_KEY_AAD = "io.ericlee.niconeko.translation_api_key.v1".toByteArray(Charsets.UTF_8)
         private const val KEY_TRANSLATE_COMMENTS = "translate_comments"
         private const val KEY_TRANSLATE_OUTGOING_TO_JAPANESE = "translate_outgoing_to_japanese"
 
-        fun readTranslationApiConfig(preferences: SharedPreferences): TranslationApiConfig = TranslationApiConfig(
-            endpoint = preferences.getString(KEY_TRANSLATION_API_URL, null).orEmpty().trim(),
-            apiKey = preferences.getString(KEY_TRANSLATION_API_KEY, null).orEmpty().trim(),
-        )
+        internal fun defaultTranslationKeyStore(preferences: SharedPreferences): SecretStore =
+            EncryptedSecretStore(preferences, KEY_ENCRYPTED_TRANSLATION_API_KEY, TRANSLATION_KEY_AAD)
+
+        fun readTranslationApiConfig(preferences: SharedPreferences): TranslationApiConfig =
+            readTranslationApiConfig(preferences, defaultTranslationKeyStore(preferences))
+
+        internal fun readTranslationApiConfig(
+            preferences: SharedPreferences,
+            apiKeyStore: SecretStore,
+        ): TranslationApiConfig {
+            val legacyPlain = preferences.getString(KEY_LEGACY_TRANSLATION_API_KEY, null)?.trim().orEmpty()
+            val apiKey = if (legacyPlain.isNotEmpty()) {
+                val migrated = runCatching { apiKeyStore.write(legacyPlain); true }.getOrDefault(false)
+                if (migrated) preferences.edit { remove(KEY_LEGACY_TRANSLATION_API_KEY) }
+                legacyPlain
+            } else {
+                runCatching { apiKeyStore.read() }.getOrNull().orEmpty().trim()
+            }
+            return TranslationApiConfig(
+                endpoint = preferences.getString(KEY_TRANSLATION_API_URL, null).orEmpty().trim(),
+                apiKey = apiKey,
+                model = preferences.getString(KEY_TRANSLATION_API_MODEL, null).orEmpty().trim(),
+            )
+        }
     }
 }
