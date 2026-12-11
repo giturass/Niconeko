@@ -1,7 +1,6 @@
 package io.ericlee.niconeko.data
 
 import java.io.IOException
-import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -20,7 +19,7 @@ class FeedControllerTest {
     @Test fun `new search wins even if cancelled source returns late`() = runTest {
         val oldResult = CompletableDeferred<VideoPage>()
         val source = object : VideoSource {
-            override suspend fun search(query: FeedQuery, offset: Int, limit: Int): VideoPage =
+            override suspend fun search(query: FeedQuery, page: Int, pageSize: Int): VideoPage =
                 if (query.query == "old") withContext(NonCancellable) { oldResult.await() }
                 else VideoPage(listOf(second), 1, null)
         }
@@ -36,13 +35,13 @@ class FeedControllerTest {
         assertFalse(controller.state.value.loading)
     }
 
-    @Test fun `paging error keeps existing videos and retries same offset`() = runTest {
-        val offsets = mutableListOf<Int>()
+    @Test fun `paging error keeps existing videos and retries same page`() = runTest {
+        val pages = mutableListOf<Int>()
         var failPage = true
         val source = object : VideoSource {
-            override suspend fun search(query: FeedQuery, offset: Int, limit: Int): VideoPage {
-                offsets += offset
-                if (offset == 0) return VideoPage(listOf(first), 3, 1)
+            override suspend fun search(query: FeedQuery, page: Int, pageSize: Int): VideoPage {
+                pages += page
+                if (page == 1) return VideoPage(listOf(first), 3, 2)
                 if (failPage) throw IOException("network failure")
                 return VideoPage(listOf(first, second), 3, null)
             }
@@ -59,38 +58,46 @@ class FeedControllerTest {
         controller.loadMore()
         controller.loadMore() // Repeated taps cannot launch duplicate pages.
         advanceUntilIdle()
-        assertEquals(listOf(0, 1, 1), offsets)
+        assertEquals(listOf(1, 2, 2), pages)
         assertEquals(listOf(first, second), controller.state.value.videos)
         assertNull(controller.state.value.error)
         assertFalse(controller.state.value.hasMore)
     }
 
-    @Test fun `pagination reuses window while keyword search removes it`() = runTest {
+    @Test fun `clearing search resets to discovery state without calling source`() = runTest {
+        var calls = 0
         val queries = mutableListOf<FeedQuery>()
-        var now = Instant.parse("2026-12-08T12:00:00Z")
         val source = object : VideoSource {
-            override suspend fun search(query: FeedQuery, offset: Int, limit: Int): VideoPage {
+            override suspend fun search(query: FeedQuery, page: Int, pageSize: Int): VideoPage {
+                calls++
                 queries += query
-                return VideoPage(listOf(first), 2, if (offset == 0) 1 else null)
+                return VideoPage(listOf(first), 1, null)
             }
         }
-        val controller = FeedController(source, this) { now }
-        controller.refresh()
+        val controller = FeedController(source, this)
+        controller.selectScope(SearchScope.Tag)
+        controller.selectCategory("music_sound")
+        controller.selectSort(VideoSort.Newest)
         advanceUntilIdle()
-        now = Instant.parse("2026-12-09T12:00:00Z")
-        controller.loadMore()
-        advanceUntilIdle()
-        assertEquals("2026-12-01T12:00:00Z", queries[0].recentSince)
-        assertEquals(queries[0].recentSince, queries[1].recentSince)
+        assertEquals(0, calls)
+
         controller.search(" 初音ミク ")
         advanceUntilIdle()
-        assertNull(queries.last().recentSince)
-        assertEquals("初音ミク", queries.last().query)
+        assertEquals(1, calls)
+        assertEquals(FeedQuery("初音ミク", SearchScope.Tag, "music_sound", VideoSort.Newest), queries.single())
+
+        controller.search("")
+        advanceUntilIdle()
+        assertEquals(1, calls)
+        assertEquals("", controller.state.value.query)
+        assertTrue(controller.state.value.videos.isEmpty())
+        assertFalse(controller.state.value.loading)
     }
+
     @Test fun `leaving page cancels loading and ignores delayed old page`() = runTest {
         val result = CompletableDeferred<VideoPage>()
         val source = object : VideoSource {
-            override suspend fun search(query: FeedQuery, offset: Int, limit: Int): VideoPage =
+            override suspend fun search(query: FeedQuery, page: Int, pageSize: Int): VideoPage =
                 withContext(NonCancellable) { result.await() }
         }
         val controller = FeedController(source, backgroundScope)
@@ -103,5 +110,4 @@ class FeedControllerTest {
         assertTrue(controller.state.value.videos.isEmpty())
         assertEquals("test", controller.state.value.query)
     }
-
 }

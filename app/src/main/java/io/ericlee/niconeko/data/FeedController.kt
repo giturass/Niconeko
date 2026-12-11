@@ -1,7 +1,5 @@
 package io.ericlee.niconeko.data
 
-import java.time.Instant
-import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -11,34 +9,85 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** Owns one cancellable request chain; replaced searches cannot publish stale pages. */
+/** Owns one cancellable search request chain; replaced searches cannot publish stale pages. */
 class FeedController(
     private val source: VideoSource,
     private val scope: CoroutineScope,
-    private val now: () -> Instant = { Instant.now() },
 ) {
     private val mutableState = MutableStateFlow(FeedState())
     val state: StateFlow<FeedState> = mutableState.asStateFlow()
     private var request: Job? = null
     private var generation = 0L
     private var activeQuery = FeedQuery()
-    private var nextOffset: Int? = null
+    private var nextPage: Int? = null
 
-    fun search(query: String, resetCategory: Boolean = false) = replace(mutableState.value.copy(
-        query = query.trim(), category = if (resetCategory) "全部" else mutableState.value.category,
-    ))
+    fun search(
+        query: String,
+        resetCategory: Boolean = false,
+        scope: SearchScope? = null,
+    ) {
+        val current = mutableState.value
+        val trimmed = query.trim()
+        val nextScope = scope ?: current.scope
+        val nextCategory = if (resetCategory) "全部" else current.category
+        if (trimmed.isEmpty()) {
+            cancel()
+            nextPage = null
+            mutableState.value = FeedState(
+                query = "",
+                scope = nextScope,
+                category = nextCategory,
+                sort = current.sort,
+            )
+            return
+        }
+        replace(
+            current.copy(
+                query = trimmed,
+                scope = nextScope,
+                category = nextCategory,
+            ),
+        )
+    }
+
+    fun selectScope(scope: SearchScope) {
+        val current = mutableState.value
+        if (scope == current.scope) return
+        val updated = current.copy(scope = scope)
+        if (updated.query.isBlank()) {
+            mutableState.value = updated
+        } else {
+            replace(updated)
+        }
+    }
 
     fun selectCategory(category: String) {
-        if (category.isNotBlank() && category != mutableState.value.category) {
-            replace(mutableState.value.copy(category = category))
+        val current = mutableState.value
+        if (category.isBlank() || category == current.category) return
+        val updated = current.copy(category = category)
+        if (updated.query.isBlank()) {
+            mutableState.value = updated
+        } else {
+            replace(updated)
         }
     }
 
     fun selectSort(sort: VideoSort) {
-        if (sort != mutableState.value.sort) replace(mutableState.value.copy(sort = sort))
+        val current = mutableState.value
+        if (sort == current.sort) return
+        val updated = current.copy(sort = sort)
+        if (updated.query.isBlank()) {
+            mutableState.value = updated
+        } else {
+            replace(updated)
+        }
     }
 
-    fun refresh() = replace(mutableState.value)
+    fun refresh() {
+        val current = mutableState.value
+        if (current.query.isBlank()) return
+        replace(current)
+    }
 
     fun cancel() {
         generation++
@@ -50,46 +99,47 @@ class FeedController(
     private fun replace(selection: FeedState) {
         request?.cancel()
         val currentGeneration = ++generation
-        nextOffset = null
+        nextPage = null
         activeQuery = FeedQuery(
             query = selection.query,
+            scope = selection.scope,
             category = selection.category,
             sort = selection.sort,
-            recentSince = if (selection.query.isBlank()) now().minus(7, ChronoUnit.DAYS).toString() else null,
         )
         mutableState.value = FeedState(
             loading = true,
             query = selection.query,
+            scope = selection.scope,
             category = selection.category,
             sort = selection.sort,
         )
         val query = activeQuery
-        request = scope.launch { fetch(currentGeneration, query, 0, append = false) }
+        request = scope.launch { fetch(currentGeneration, query, page = 1, append = false) }
     }
 
     fun loadMore() {
         val current = mutableState.value
-        val offset = nextOffset ?: return
-        if (current.loading || current.loadingMore) return
+        val page = nextPage ?: return
+        if (current.loading || current.loadingMore || current.query.isBlank()) return
         mutableState.update { it.copy(loadingMore = true, error = null) }
         val currentGeneration = generation
         val query = activeQuery
-        request = scope.launch { fetch(currentGeneration, query, offset, append = true) }
+        request = scope.launch { fetch(currentGeneration, query, page = page, append = true) }
     }
 
-    private suspend fun fetch(generationAtStart: Long, query: FeedQuery, offset: Int, append: Boolean) {
+    private suspend fun fetch(generationAtStart: Long, query: FeedQuery, page: Int, append: Boolean) {
         try {
-            val page = source.search(query, offset)
+            val result = source.search(query, page)
             if (generationAtStart != generation) return
-            nextOffset = page.nextOffset
+            nextPage = result.nextPage
             mutableState.update { previous ->
                 previous.copy(
-                    videos = (if (append) previous.videos + page.videos else page.videos).distinctBy { it.id },
+                    videos = (if (append) previous.videos + result.videos else result.videos).distinctBy { it.id },
                     loading = false,
                     loadingMore = false,
                     error = null,
-                    totalCount = page.totalCount,
-                    hasMore = nextOffset != null,
+                    totalCount = result.totalCount,
+                    hasMore = nextPage != null,
                 )
             }
         } catch (cancelled: CancellationException) {

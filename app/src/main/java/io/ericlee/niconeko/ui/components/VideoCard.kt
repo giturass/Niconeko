@@ -30,9 +30,11 @@ fun compactCount(value: Long): String = when {
     else -> value.toString()
 }
 
-private fun duration(seconds: Int): String = if (seconds >= 3600) {
+internal fun formatVideoDuration(seconds: Int): String = if (seconds >= 3600) {
     String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds % 3600 / 60, seconds % 60)
 } else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
+
+private fun duration(seconds: Int): String = formatVideoDuration(seconds)
 
 /** Isolates translation flow collection to just the Text node, skipping loading-only recompositions. */
 @Composable

@@ -72,12 +72,20 @@ class RecommendationsControllerTest {
         assertEquals(1, calls)
     }
 
-    @Test fun `logout clears account cache and a late cancelled account cannot overwrite replacement`() = runTest {
+    @Test fun `logout clears account cache switches to guest recommendations and ignores late account result`() = runTest {
         val old = CompletableDeferred<List<Video>>()
+        val sessions = mutableListOf<String?>()
         var calls = 0
         val source = object : RecommendationsSource {
-            override suspend fun load(sessionCookie: String?): List<Video> = if (++calls == 1) withContext(NonCancellable) { old.await() }
-                else listOf(video(2))
+            override fun captureSession(): String = "user_session_active"
+            override suspend fun load(sessionCookie: String?): List<Video> {
+                sessions += sessionCookie
+                return when (++calls) {
+                    1 -> withContext(NonCancellable) { old.await() }
+                    2 -> listOf(video(99)) // guest batch
+                    else -> listOf(video(2)) // replacement account batch
+                }
+            }
         }
         val controller = RecommendationsController(backgroundScope, source)
         controller.accountChanged(1, true)
@@ -89,7 +97,8 @@ class RecommendationsControllerTest {
         assertFalse(controller.state.value.feed.loading)
         controller.activate()
         runCurrent()
-        assertEquals(1, calls)
+        assertEquals(listOf(video(99)), controller.state.value.feed.videos)
+        assertEquals(listOf("user_session_active", null), sessions)
         controller.accountChanged(3, true)
         assertEquals(3L, controller.state.value.accountRevision)
         controller.activate()

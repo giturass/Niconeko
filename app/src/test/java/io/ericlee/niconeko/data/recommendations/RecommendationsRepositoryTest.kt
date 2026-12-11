@@ -73,9 +73,22 @@ class RecommendationsRepositoryTest {
         }
     }
 
-    @Test fun `missing or malformed session cannot send guest or invalid requests`() = runBlocking {
+    @Test fun `guest request omits cookie and loads official guest recommendations`() = runBlocking {
         MockWebServer().use { server ->
-            for (session in listOf(null, "garbage", "user_session_test\r\nsecret", "user_session=a; user_session=b")) {
+            server.enqueue(json(response(loginStatus = "not_login")))
+            val source = RecommendationsRepository({ null }, endpoint = server.url("/recommendations"))
+            val videos = source.load()
+            assertEquals(listOf("sm9"), videos.map { it.id })
+            val request = server.takeRequest()
+            assertNull(request.getHeader("Cookie"))
+            assertEquals("json", request.requestUrl?.queryParameter("responseType"))
+            assertEquals("6", request.getHeader("X-Frontend-Id"))
+        }
+    }
+
+    @Test fun `malformed session cannot send invalid requests`() = runBlocking {
+        MockWebServer().use { server ->
+            for (session in listOf("garbage", "user_session_test\r\nsecret", "user_session=a; user_session=b")) {
                 val source = RecommendationsRepository({ session }, endpoint = server.url("/recommendations"))
                 val error = runCatching { source.load() }.exceptionOrNull()
                 assertTrue(error is RecommendationsException && error.requiresLogin)

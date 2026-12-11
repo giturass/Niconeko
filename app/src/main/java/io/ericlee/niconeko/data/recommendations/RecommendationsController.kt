@@ -39,20 +39,16 @@ class RecommendationsController(
     }
 
     fun activate() {
-        if (signedIn && !loaded && !mutableState.value.feed.loading) refresh()
+        if (!loaded && !mutableState.value.feed.loading) refresh()
     }
 
     fun refresh() {
         cancel()
         cached = emptyList()
         loaded = false
-        if (!signedIn) {
-            publish(FeedState())
-            return
-        }
         val currentGeneration = generation
         val requestRevision = revision
-        val session = source.captureSession()
+        val session = if (signedIn) source.captureSession() else null
         publish(FeedState(loading = true), requestRevision)
         request = scope.launch {
             try {
@@ -77,7 +73,7 @@ class RecommendationsController(
 
     fun loadMore() {
         val current = mutableState.value.feed
-        if (!signedIn || current.loading || !current.hasMore) return
+        if (current.loading || !current.hasMore) return
         val shown = (current.videos.size + PAGE_SIZE).coerceAtMost(cached.size)
         publish(current.copy(videos = cached.take(shown), hasMore = shown < cached.size))
     }

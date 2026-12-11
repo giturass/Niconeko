@@ -10,9 +10,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import io.ericlee.niconeko.data.account.OfficialLoginPolicy
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,11 +36,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import io.ericlee.niconeko.R
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -74,10 +91,124 @@ private enum class Destination(val label: String, val symbol: NicoSymbol) {
 private enum class MyPage { Account, Notifications, History, Favorites, WatchLater, Settings }
 
 @Composable
-private fun DestinationIcon(destination: Destination, hasUnread: Boolean) {
-    if (destination == Destination.My && hasUnread) BadgedBox(badge = { Badge() }) {
-        NicoIcon(destination.symbol, "我的，有未读消息")
-    } else NicoIcon(destination.symbol)
+private fun DestinationIcon(
+    destination: Destination,
+    hasUnread: Boolean,
+    tint: Color = LocalContentColor.current,
+    modifier: Modifier = Modifier,
+) {
+    if (destination == Destination.My && hasUnread) BadgedBox(
+        badge = {
+            Badge(containerColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFFFF8A65) else Color(0xFFE25B3A))
+        },
+    ) {
+        NicoIcon(destination.symbol, "我的，有未读消息", modifier = modifier, tint = tint)
+    } else NicoIcon(destination.symbol, modifier = modifier, tint = tint)
+}
+
+@Composable
+private fun FloatingNicoBottomBar(
+    current: Destination,
+    hasUnread: Boolean,
+    onSelect: (Destination) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val destinations = Destination.entries
+    val selectedIndex = destinations.indexOf(current).coerceAtLeast(0)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.background.copy(alpha = 0f),
+                        MaterialTheme.colorScheme.background.copy(alpha = 0.88f),
+                        MaterialTheme.colorScheme.background,
+                    ),
+                ),
+            )
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f),
+            ),
+            shadowElevation = if (isDark) 0.dp else 6.dp,
+            tonalElevation = if (isDark) 2.dp else 0.dp,
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .height(64.dp),
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp)
+                    .selectableGroup(),
+            ) {
+                val slotWidth = maxWidth / destinations.size
+                val indicatorOffset by animateDpAsState(
+                    targetValue = slotWidth * selectedIndex,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                    label = "bottomBarIndicatorOffset",
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .offset { IntOffset(indicatorOffset.roundToPx(), 0) }
+                        .width(slotWidth)
+                        .fillMaxHeight(),
+                ) {}
+                Row(modifier = Modifier.fillMaxSize()) {
+                    destinations.forEach { target ->
+                        val selected = target == current
+                        val contentColor by animateColorAsState(
+                            targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            label = "bottomBarItemColor",
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .selectable(
+                                    selected = selected,
+                                    onClick = { onSelect(target) },
+                                    role = Role.Tab,
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                        ) {
+                            DestinationIcon(
+                                destination = target,
+                                hasUnread = hasUnread,
+                                tint = contentColor,
+                                modifier = Modifier.size(21.dp),
+                            )
+                            Text(
+                                text = target.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = contentColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -416,16 +547,13 @@ fun NicoApp(
                             containerColor = MaterialTheme.colorScheme.background,
                             bottomBar = {
                                 Column {
-                                if (mini) Spacer(Modifier.height(72.dp))
-                                if (!expanded && showNavigation) NavigationBar(
-                                    modifier = Modifier.onSizeChanged { bottomNavigationHeight = it.height },
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                ) {
-                                    Destination.entries.forEach { target ->
-                                        NavigationBarItem(destination == target, { navigate(target) },
-                                            icon = { DestinationIcon(target, notifications.hasUnread == true) }, label = { Text(target.label) })
-                                    }
-                                } else if (mini) Spacer(Modifier.height(systemBottom))
+                                    if (mini) Spacer(Modifier.height(76.dp))
+                                    if (!expanded && showNavigation) FloatingNicoBottomBar(
+                                        current = destination,
+                                        hasUnread = notifications.hasUnread == true,
+                                        onSelect = navigate,
+                                        modifier = Modifier.onSizeChanged { bottomNavigationHeight = it.height },
+                                    ) else if (mini) Spacer(Modifier.height(systemBottom + 12.dp))
                                 }
                             },
                         ) { insets ->
@@ -440,10 +568,12 @@ fun NicoApp(
                                             onRefreshFollow = model::refreshFollow, onLogin = openAccountLogin)
                                         searching || destination == Destination.Home -> {
                                             Column(Modifier.fillMaxSize()) {
-                                            if (!searching) HomeHeader(homeLive,
-                                                onVideo = { translationModel.cancelPending(); homeLive = false },
-                                                onLive = { translationModel.cancelPending(); homeLive = true },
-                                                onAccount = { showAccountSheet = true }, avatarUrl = account.profile?.avatarUrl)
+                                            androidx.compose.animation.AnimatedVisibility(visible = !searching) {
+                                                HomeHeader(homeLive,
+                                                    onVideo = { translationModel.cancelPending(); homeLive = false },
+                                                    onLive = { translationModel.cancelPending(); homeLive = true },
+                                                    onAccount = { showAccountSheet = true }, avatarUrl = account.profile?.avatarUrl)
+                                            }
                                             if (!searching && homeLive) LiveBrowseScreen(liveFeed, settings, translationModel,
                                                 onRefresh = model::refreshLive, onLoadMore = model::loadMoreLive,
                                                 onSearch = searchLive, onOpen = openLive)
@@ -451,9 +581,10 @@ fun NicoApp(
                                             FeedScreen(
                                                 searchMode = searching, feed = if (searching) searchFeed else homeFeed,
                                                 favorites = favorites, onSearch = model::search,
-                                                onSearchAll = model::searchAll,
-                                                onCategory = if (searching) model::selectSearchCategory else model::selectCategory,
-                                                onSort = if (searching) model::selectSearchSort else model::selectSort,
+                                                onSearchAll = { q -> model.searchAll(q) },
+                                                onScope = model::selectSearchScope,
+                                                onCategory = model::selectSearchCategory,
+                                                onSort = model::selectSearchSort,
                                                 onRefresh = if (searching) model::refreshSearch else model::refresh,
                                                 onLoadMore = if (searching) model::loadMoreSearch else model::loadMore,
                                                 onOpen = openVideo, onSave = model::toggleFavorite,
@@ -464,7 +595,7 @@ fun NicoApp(
                                                 gridState = if (searching) searchGrid else homeGrid,
                                                 onBack = { searching = false },
                                                 genres = genres, onRetryGenres = model::refreshGenres,
-                                                recommendations = !searching && account.hasSession,
+                                                recommendations = !searching,
                                             )
                                             }
                                         }
@@ -526,11 +657,24 @@ fun NicoApp(
                 }
                 if (video != null) {
                     // Keep this call site alive when the detail shrinks; the PlayerView never moves owners.
+                    val miniShape = RoundedCornerShape(24.dp)
                     VideoDetailScreen(video, video.id in favoriteIds,
                         modifier = if (mini) Modifier.align(Alignment.BottomEnd)
-                            .padding(start = if (expanded && showNavigation) 80.dp else 0.dp,
-                                bottom = if (!expanded && showNavigation) maxOf(navigationHeight, systemBottom + 80.dp) else systemBottom)
-                            .fillMaxWidth().height(72.dp) else Modifier.fillMaxSize(),
+                            .padding(
+                                start = if (expanded && showNavigation) 96.dp else 16.dp,
+                                end = 16.dp,
+                                bottom = if (!expanded && showNavigation) maxOf(navigationHeight, systemBottom + 80.dp) + 8.dp else systemBottom + 12.dp,
+                            )
+                            .fillMaxWidth()
+                            .height(68.dp)
+                            .shadow(elevation = if (isLight) 6.dp else 0.dp, shape = miniShape)
+                            .clip(miniShape)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isLight) 0.7f else 0.5f),
+                                miniShape,
+                            )
+                        else Modifier.fillMaxSize(),
                         minimized = mini,
                         onExpand = { minimized = false },
                         onCloseMini = { PlaybackService.stopPlayback(context); selectedVideo = null; minimized = false },
@@ -561,7 +705,7 @@ fun NicoApp(
                             profileReturnVideoId = null
                             minimized = true
                             searching = true
-                            model.searchAll(tag)
+                            model.searchAll(tag, scope = SearchScope.Tag)
                         },
                         onOpenVideo = openVideo,
                         onOpenDeepLink = openDeepLink,

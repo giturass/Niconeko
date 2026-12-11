@@ -39,10 +39,17 @@ data class Video(
     val watchUrl: String get() = if (isLive) "https://live.nicovideo.jp/watch/$id" else "https://www.nicovideo.jp/watch/$id"
 }
 
-enum class VideoSort(val label: String, val apiValue: String) {
-    Popular("播放最多", "-viewCounter"),
-    Newest("最新发布", "-startTime"),
-    Comments("评论最多", "-commentCounter"),
+enum class SearchScope(val label: String) {
+    Keyword("关键词"),
+    Tag("标签"),
+}
+
+enum class VideoSort(val label: String, val sortKey: String, val sortOrder: String) {
+    Hot("综合热门", "hot", "none"),
+    Popular("播放最多", "viewCount", "desc"),
+    Newest("最新发布", "registeredAt", "desc"),
+    Comments("评论最多", "commentCount", "desc"),
+    Likes("点赞最多", "likeCount", "desc"),
 }
 
 enum class ThemeMode(val label: String) {
@@ -67,8 +74,9 @@ data class FeedState(
     val hasMore: Boolean = false,
     val totalCount: Int = 0,
     val query: String = "",
+    val scope: SearchScope = SearchScope.Keyword,
     val category: String = "全部",
-    val sort: VideoSort = VideoSort.Popular,
+    val sort: VideoSort = VideoSort.Hot,
 )
 
 internal val videoIdPattern = Regex("(?:sm|nm|so)?[0-9]+")

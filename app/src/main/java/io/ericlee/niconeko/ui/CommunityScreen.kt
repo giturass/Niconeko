@@ -2,8 +2,6 @@ package io.ericlee.niconeko.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,55 +47,12 @@ internal fun OfficialGenreChip(label: String, selected: Boolean, autoTranslate: 
 }
 
 @Composable
-private fun LoadNextPage(state: LazyGridState, enabled: Boolean, onLoad: () -> Unit) {
+internal fun LoadNextPage(state: LazyGridState, enabled: Boolean, onLoad: () -> Unit) {
     LaunchedEffect(state, enabled) {
         if (enabled) snapshotFlow {
             val layout = state.layoutInfo
             layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 4 } == true
         }.distinctUntilChanged().collect { if (it) onLoad() }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun RankingScreen(model: NicoViewModel, settings: AppSettings, translationModel: TranslationViewModel,
-    favorites: List<Video>, watchLater: List<Video>, onOpen: (Video) -> Unit, onSearch: () -> Unit) {
-    val state by model.ranking.collectAsStateWithLifecycle()
-    val savedIds = remember(favorites) { favorites.map { it.id }.toSet() }
-    val queuedIds = remember(watchLater) { watchLater.map { it.id }.toSet() }
-    val grid = rememberLazyGridState()
-    var previousSelection by rememberSaveable { mutableStateOf("${state.term}|${state.featuredKey}") }
-    LaunchedEffect(state.term, state.featuredKey) {
-        val selected = "${state.term}|${state.featuredKey}"
-        if (selected != previousSelection) { previousSelection = selected; grid.scrollToItem(0) }
-    }
-    LoadNextPage(grid, state.hasMore && !state.loading && !state.loadingMore && state.error == null, model::loadMoreRanking)
-    PullToRefreshBox(state.loading, model::refreshRanking, Modifier.fillMaxSize()) {
-        LazyVerticalGrid(GridCells.Adaptive(if (settings.compactCards) 150.dp else 300.dp), state = grid,
-            contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item(span = { GridItemSpan(maxLineSpan) }) { PageHeader("排行榜", "Niconico 官方榜单", onSearch) }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.genres, key = { it.featuredKey }) { genre ->
-                        OfficialGenreChip(genre.label, genre.featuredKey == state.featuredKey, settings.autoTranslate,
-                            translationModel, { model.selectRankingGenre(genre.featuredKey) }, showLanguageAction = false)
-                    }
-                }
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(RankingTerm.entries, key = { it.name }, contentType = { "ranking_term" }) { term -> FilterChip(state.term == term, { model.selectRankingTerm(term) }, label = { Text(term.label) }) }
-                }
-            }
-            items(state.videos, key = { it.id }, contentType = { "video_card" }) { video ->
-                TranslatedVideoCard(video, video.id in savedIds, video.id in queuedIds, settings.compactCards,
-                    settings.autoTranslate, translationModel, { onOpen(video) }, { model.toggleFavorite(video) }, { model.toggleWatchLater(video) })
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                FeedFooter(state.loading, state.loadingMore, state.error, state.videos.isEmpty(), state.hasMore,
-                    "当前分区暂无上榜视频", model::refreshRanking, model::loadMoreRanking)
-            }
-        }
     }
 }
 
@@ -180,7 +135,7 @@ private fun ActivityCard(activity: FollowActivity, autoTranslate: Boolean, trans
 }
 
 @Composable
-private fun FeedFooter(loading: Boolean, loadingMore: Boolean, error: String?, empty: Boolean, hasMore: Boolean,
+internal fun FeedFooter(loading: Boolean, loadingMore: Boolean, error: String?, empty: Boolean, hasMore: Boolean,
     emptyText: String, onRefresh: () -> Unit, onMore: () -> Unit) {
     if (loading) return
     when {

@@ -48,17 +48,21 @@ class RecommendationsRepository(
 
     override suspend fun load(sessionCookie: String?): List<Video> {
         currentCoroutineContext().ensureActive()
-        val session = try { sessionCookie?.let(SessionCookie::parse) }
-        catch (_: IllegalArgumentException) { throw loginRequired() }
-        if (session == null) throw loginRequired()
+        val session = if (sessionCookie == null) {
+            null
+        } else {
+            try { SessionCookie.parse(sessionCookie) }
+            catch (_: IllegalArgumentException) { throw loginRequired() }
+        }
         val request = Request.Builder().url(endpoint.newBuilder().addQueryParameter("responseType", "json").build())
             // application/json is rejected with HTTP 406 by this page BFF.
-            .header("Accept", "*/*").header("Cookie", "user_session=$session")
+            .header("Accept", "*/*")
+            .apply { if (session != null) header("Cookie", "user_session=$session") }
             .header("User-Agent", ClientIdentity.USER_AGENT)
             .header("Origin", "https://www.nicovideo.jp")
             .header("Referer", "https://www.nicovideo.jp/recommendations")
             .header("X-Frontend-Id", "6").header("X-Frontend-Version", "0").build()
-        return parseRecommendations(client.newCall(request).awaitJson(), requireLogin = true)
+        return parseRecommendations(client.newCall(request).awaitJson(loggedIn = session != null), requireLogin = session != null)
     }
 
     companion object {
@@ -107,7 +111,7 @@ internal fun parseRecommendations(root: JsonObject, requireLogin: Boolean = true
     }.distinctBy { it.id }
 }
 
-private suspend fun Call.awaitJson(): JsonObject = suspendCancellableCoroutine { continuation ->
+private suspend fun Call.awaitJson(loggedIn: Boolean = true): JsonObject = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
@@ -116,7 +120,7 @@ private suspend fun Call.awaitJson(): JsonObject = suspendCancellableCoroutine {
         override fun onResponse(call: Call, response: Response) {
             response.use {
                 try {
-                    if (!it.isSuccessful) throw serviceError(it.code)
+                    if (!it.isSuccessful) throw serviceError(it.code, loggedIn)
                     val body = it.body ?: invalidResponse()
                     val maxBytes = 4 * 1024 * 1024L
                     if (body.contentLength() > maxBytes) invalidResponse()
@@ -153,9 +157,13 @@ private fun JsonObject.number(name: String) = (get(name) as? JsonPrimitive)?.tak
 private fun JsonObject.boolean(name: String) = (get(name) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
 private fun invalidResponse(): Nothing = throw RecommendationsException("推荐服务返回了无法读取的数据，请刷新后重试。")
 private fun loginRequired() = RecommendationsException("登录已失效，请重新登录后重试。", requiresLogin = true)
-private fun serviceError(status: Int): RecommendationsException = when (status) {
+private fun serviceError(status: Int, loggedIn: Boolean = true): RecommendationsException = when (status) {
     401 -> loginRequired()
-    301, 302, 303, 307, 308 -> RecommendationsException("推荐服务发生跳转，请重新登录后重试。", requiresLogin = true)
+    301, 302, 303, 307, 308 -> if (loggedIn) {
+        RecommendationsException("推荐服务发生跳转，请重新登录后重试。", requiresLogin = true)
+    } else {
+        RecommendationsException("推荐服务暂时不可用，请稍后重试。")
+    }
     403 -> RecommendationsException("推荐服务拒绝访问，请检查账号权限或稍后重试。")
     429 -> RecommendationsException("请求过于频繁，请稍后再试。")
     else -> RecommendationsException("推荐暂时无法加载（HTTP $status），请稍后重试。")
