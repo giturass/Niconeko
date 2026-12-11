@@ -23,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -129,13 +130,34 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
             commentBridge.state = PlayerCommentsState(loading = !connectionError,
                 error = if (connectionError) "播放服务连接失败" else null)
         }
-        Surface(modifier, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            if (minimized) Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!connectionError) CircularProgressIndicator(Modifier.size(24.dp))
-                Text(if (connectionError) "播放服务连接失败" else "正在连接播放器", modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                    style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                TextButton(onClick = onExpand) { Text("展开") }
-                IconButton(onClick = onCloseMini) { NicoIcon(NicoSymbol.Close, "关闭播放器") }
+        Surface(modifier, color = if (minimized) Color.Black else MaterialTheme.colorScheme.surfaceContainerHigh) {
+            if (minimized) Box(Modifier.fillMaxSize()) {
+                IconButton(
+                    onClick = onExpand,
+                    modifier = Modifier.align(Alignment.TopStart).size(36.dp),
+                ) {
+                    NicoIcon(NicoSymbol.Arrow, "展开播放器", modifier = Modifier.size(18.dp), tint = Color.White)
+                }
+                IconButton(
+                    onClick = onCloseMini,
+                    modifier = Modifier.align(Alignment.TopEnd).size(36.dp),
+                ) {
+                    NicoIcon(NicoSymbol.Close, "关闭播放器", modifier = Modifier.size(18.dp), tint = Color.White)
+                }
+                if (connectionError) {
+                    IconButton(
+                        onClick = onRetry,
+                        modifier = Modifier.align(Alignment.Center).size(44.dp),
+                    ) {
+                        NicoIcon(NicoSymbol.Refresh, "重新连接", modifier = Modifier.size(26.dp), tint = Color.White)
+                    }
+                } else {
+                    CircularProgressIndicator(
+                        Modifier.align(Alignment.Center).size(24.dp),
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                    )
+                }
             } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (connectionError) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("无法连接播放服务，请重试")

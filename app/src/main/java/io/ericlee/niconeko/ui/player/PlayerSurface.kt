@@ -110,6 +110,8 @@ internal fun PlayerSurface(
     val locked = interactionState.locked
     val boosting = interactionState.boosting
     var dragging by remember { mutableStateOf(false) }
+    var miniControlsVisible by remember { mutableStateOf(false) }
+    var miniControlsVersion by remember { mutableIntStateOf(0) }
 
     var gestureHint by remember { mutableStateOf<String?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -160,6 +162,18 @@ internal fun PlayerSurface(
             gestureHint = null
             dragging = false
         }
+        if (minimized && !inPictureInPicture) {
+            miniControlsVisible = true
+            miniControlsVersion++
+        } else {
+            miniControlsVisible = false
+        }
+    }
+    LaunchedEffect(minimized, miniControlsVisible, miniControlsVersion, playRequested, buffering, error) {
+        if (minimized && miniControlsVisible && playRequested && !buffering && error == null) {
+            delay(2600)
+            miniControlsVisible = false
+        }
     }
     LaunchedEffect(gestureHint, dragging) {
         if (gestureHint != null && !dragging) { delay(1200); gestureHint = null }
@@ -171,10 +185,7 @@ internal fun PlayerSurface(
         }
     }) {
         BoxWithConstraints(
-            if (minimized) Modifier.width(120.dp).fillMaxHeight()
-                .semantics { contentDescription = "展开播放器：$title" }
-                .clickable(onClickLabel = "展开播放器", role = Role.Button, onClick = onExpand)
-            else Modifier.fillMaxSize(), contentAlignment = Alignment.Center,
+            Modifier.fillMaxSize(), contentAlignment = Alignment.Center,
         ) {
             val density = LocalDensity.current
             val scaleDown = fit == PlayerVideoFit.ScaleDown && videoSize.width > 0 && videoSize.height > 0
@@ -433,20 +444,83 @@ internal fun PlayerSurface(
             }
         }
         if (minimized) {
-            Row(Modifier.fillMaxSize().padding(start = 120.dp, end = 4.dp, bottom = 3.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).fillMaxHeight().clickable(onClickLabel = "展开播放器", role = Role.Button, onClick = onExpand).padding(horizontal = 10.dp),
-                    verticalArrangement = Arrangement.Center) {
-                    Text(title, color = Color.White, style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (error != null) "播放中断 · 展开重试" else if (buffering) "正在加载…" else "点击展开",
-                        color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                PlayerAction(if (playRequested) PlayerGlyph.Pause else PlayerGlyph.Play,
-                    if (playRequested) "暂停" else "播放", ::togglePlayback, enabled = error == null)
-                IconButton(onClick = onCloseMini, colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White)) {
-                    io.ericlee.niconeko.ui.components.NicoIcon(io.ericlee.niconeko.ui.components.NicoSymbol.Close, "关闭小窗并停止播放")
+            val showMiniOverlay = miniControlsVisible || !playRequested || error != null
+            Box(
+                Modifier.fillMaxSize()
+                    .semantics {
+                        contentDescription = title
+                        onClick(label = "展开播放器") { onExpand(); true }
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = {
+                                miniControlsVisible = !miniControlsVisible
+                                if (miniControlsVisible) miniControlsVersion++
+                            },
+                            onDoubleTap = { onExpand() },
+                        )
+                    },
+            )
+            if (buffering && error == null && !showMiniOverlay) {
+                CircularProgressIndicator(
+                    Modifier.align(Alignment.Center).size(24.dp),
+                    color = Color.White,
+                    strokeWidth = 2.5.dp,
+                )
+            }
+            AnimatedVisibility(
+                visible = showMiniOverlay,
+                modifier = Modifier.fillMaxSize(),
+                enter = fadeIn(tween(140)),
+                exit = fadeOut(tween(140)),
+            ) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))) {
+                    IconButton(
+                        onClick = onExpand,
+                        modifier = Modifier.align(Alignment.TopStart).size(36.dp),
+                    ) {
+                        Icon(PlayerGlyph.Fullscreen.vector, "展开播放器", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = onCloseMini,
+                        modifier = Modifier.align(Alignment.TopEnd).size(36.dp),
+                    ) {
+                        io.ericlee.niconeko.ui.components.NicoIcon(
+                            io.ericlee.niconeko.ui.components.NicoSymbol.Close,
+                            "关闭播放器",
+                            modifier = Modifier.size(18.dp),
+                            tint = Color.White,
+                        )
+                    }
+                    when {
+                        error != null -> IconButton(
+                            onClick = onRetry,
+                            modifier = Modifier.align(Alignment.Center).size(44.dp),
+                        ) {
+                            io.ericlee.niconeko.ui.components.NicoIcon(
+                                io.ericlee.niconeko.ui.components.NicoSymbol.Refresh,
+                                "重新连接",
+                                modifier = Modifier.size(26.dp),
+                                tint = Color.White,
+                            )
+                        }
+                        buffering -> CircularProgressIndicator(
+                            Modifier.align(Alignment.Center).size(24.dp),
+                            color = Color.White,
+                            strokeWidth = 2.5.dp,
+                        )
+                        else -> IconButton(
+                            onClick = { togglePlayback(); miniControlsVersion++ },
+                            modifier = Modifier.align(Alignment.Center).size(44.dp),
+                        ) {
+                            Icon(
+                                (if (playRequested) PlayerGlyph.Pause else PlayerGlyph.Play).vector,
+                                if (playRequested) "暂停" else "播放",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
                 }
             }
             if (!isLive) MiniPlayerProgress(

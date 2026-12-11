@@ -74,7 +74,10 @@ import io.ericlee.niconeko.ui.notifications.NotificationTarget
 import io.ericlee.niconeko.ui.creator.rememberCreator
 import io.ericlee.niconeko.ui.creator.CreatorPresentation
 import io.ericlee.niconeko.ui.creator.CreatorProfileScreen
+import io.ericlee.niconeko.ui.player.MINI_PLAYER_EDGE_MARGIN
 import io.ericlee.niconeko.ui.player.VideoDetailScreen
+import io.ericlee.niconeko.ui.player.floatingMiniPlayer
+import io.ericlee.niconeko.ui.player.rememberFloatingMiniPlayerState
 import io.ericlee.niconeko.ui.player.rememberPictureInPictureMode
 import io.ericlee.niconeko.data.player.PlaybackService
 import io.ericlee.niconeko.ui.theme.NicoTheme
@@ -528,6 +531,8 @@ fun NicoApp(
             BoxWithConstraints {
                 val expanded = maxWidth >= 840.dp
                 val mini = video != null && minimized && !inPictureInPicture
+                val miniPlayerState = rememberFloatingMiniPlayerState()
+                val systemTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                 val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 val navigationHeight = with(LocalDensity.current) { bottomNavigationHeight.toDp() }
                 if (video == null || mini) {
@@ -546,15 +551,12 @@ fun NicoApp(
                             modifier = Modifier.weight(1f),
                             containerColor = MaterialTheme.colorScheme.background,
                             bottomBar = {
-                                Column {
-                                    if (mini) Spacer(Modifier.height(76.dp))
-                                    if (!expanded && showNavigation) FloatingNicoBottomBar(
-                                        current = destination,
-                                        hasUnread = notifications.hasUnread == true,
-                                        onSelect = navigate,
-                                        modifier = Modifier.onSizeChanged { bottomNavigationHeight = it.height },
-                                    ) else if (mini) Spacer(Modifier.height(systemBottom + 12.dp))
-                                }
+                                if (!expanded && showNavigation) FloatingNicoBottomBar(
+                                    current = destination,
+                                    hasUnread = notifications.hasUnread == true,
+                                    onSelect = navigate,
+                                    modifier = Modifier.onSizeChanged { bottomNavigationHeight = it.height },
+                                )
                             },
                         ) { insets ->
                             Box(Modifier.padding(insets)) {
@@ -658,21 +660,24 @@ fun NicoApp(
                 }
                 if (video != null) {
                     // Keep this call site alive when the detail shrinks; the PlayerView never moves owners.
-                    val miniShape = RoundedCornerShape(24.dp)
+                    val miniShape = RoundedCornerShape(14.dp)
                     VideoDetailScreen(video, video.id in favoriteIds,
-                        modifier = if (mini) Modifier.align(Alignment.BottomEnd)
-                            .padding(
-                                start = if (expanded && showNavigation) 96.dp else 16.dp,
-                                end = 16.dp,
-                                bottom = if (!expanded && showNavigation) maxOf(navigationHeight, systemBottom + 80.dp) + 8.dp else systemBottom + 12.dp,
+                        modifier = if (mini) Modifier
+                            .floatingMiniPlayer(
+                                state = miniPlayerState,
+                                containerWidth = maxWidth,
+                                containerHeight = maxHeight,
+                                leftInset = if (expanded && showNavigation) 92.dp else MINI_PLAYER_EDGE_MARGIN,
+                                rightInset = MINI_PLAYER_EDGE_MARGIN,
+                                topInset = systemTop + MINI_PLAYER_EDGE_MARGIN,
+                                bottomInset = if (!expanded && showNavigation) maxOf(navigationHeight, systemBottom + 80.dp) + 8.dp
+                                    else systemBottom + MINI_PLAYER_EDGE_MARGIN,
                             )
-                            .fillMaxWidth()
-                            .height(68.dp)
-                            .shadow(elevation = if (isLight) 6.dp else 0.dp, shape = miniShape)
+                            .shadow(elevation = 8.dp, shape = miniShape)
                             .clip(miniShape)
                             .border(
                                 1.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isLight) 0.7f else 0.5f),
+                                Color.White.copy(alpha = 0.16f),
                                 miniShape,
                             )
                         else Modifier.fillMaxSize(),
