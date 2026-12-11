@@ -21,6 +21,10 @@ class DeepLinkParserTest {
         val channel = parseNiconicoDeepLink("https://nico.ms/ch2640001") as DeepLinkTarget.User
         assertEquals("2640001", channel.creator.id)
         assertEquals(CreatorType.Channel, channel.creator.type)
+
+        val channelHost = parseNiconicoDeepLink("https://ch.nicovideo.jp/ch2640001/video") as DeepLinkTarget.User
+        assertEquals("2640001", channelHost.creator.id)
+        assertEquals(CreatorType.Channel, channelHost.creator.type)
     }
 
     @Test

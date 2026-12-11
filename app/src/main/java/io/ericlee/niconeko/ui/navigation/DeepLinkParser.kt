@@ -16,6 +16,7 @@ data class DeepLinkRequest(val target: DeepLinkTarget, val token: Long)
 
 private val VIDEO_HOSTS = setOf("www.nicovideo.jp", "nicovideo.jp", "sp.nicovideo.jp")
 private val LIVE_HOSTS = setOf("live.nicovideo.jp", "live2.nicovideo.jp", "sp.live.nicovideo.jp")
+private val CHANNEL_HOSTS = setOf("ch.nicovideo.jp", "sp.ch.nicovideo.jp")
 private val SHORT_HOSTS = setOf("nico.ms", "www.nico.ms")
 private val CHANNEL_ID_PATTERN = Regex("ch(\\d+)")
 
@@ -55,6 +56,13 @@ fun parseNiconicoDeepLink(rawUrl: String?): DeepLinkTarget? {
 
     if (host in LIVE_HOSTS && segments.size >= 2 && segments[0] == "watch") {
         parseLiveProgramId(segments[1])?.let { return DeepLinkTarget.Live(it) }
+    }
+
+    if (host in CHANNEL_HOSTS && segments.size >= 1) {
+        CHANNEL_ID_PATTERN.matchEntire(segments[0])?.groupValues?.getOrNull(1)?.let { chId ->
+            val creator = Creator(chId, "", type = CreatorType.Channel)
+            if (creator.isValid) return DeepLinkTarget.User(creator)
+        }
     }
 
     return null

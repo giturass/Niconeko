@@ -69,8 +69,10 @@ import io.ericlee.niconeko.ui.actions.VideoActionLoginDialog
 import io.ericlee.niconeko.ui.actions.MyAccountScreen
 import io.ericlee.niconeko.ui.actions.AccountLibraryScreen
 import io.ericlee.niconeko.ui.history.WatchHistoryScreen
+import io.ericlee.niconeko.ui.notifications.NotificationAction
 import io.ericlee.niconeko.ui.notifications.NotificationsScreen
 import io.ericlee.niconeko.ui.notifications.NotificationTarget
+import io.ericlee.niconeko.ui.notifications.resolveNotificationAction
 import io.ericlee.niconeko.ui.creator.rememberCreator
 import io.ericlee.niconeko.ui.creator.CreatorPresentation
 import io.ericlee.niconeko.ui.creator.CreatorProfileScreen
@@ -460,20 +462,6 @@ fun NicoApp(
         openDeepLink(request.target)
         onDeepLinkHandled()
     }
-    val openNotification: (io.ericlee.niconeko.data.notifications.NotificationItem) -> Unit = { item ->
-        model.markNotificationRead(item.id)
-        val parsed = parseNiconicoDeepLink(item.targetUrl)
-        when {
-            parsed is DeepLinkTarget.Video ->
-                openVideo(Video(parsed.id, item.body.ifBlank { item.title }, "", countsKnown = false))
-            parsed is DeepLinkTarget.Live ->
-                openLive(LiveProgram(id = parsed.id, title = item.body.ifBlank { item.title }))
-            parsed is DeepLinkTarget.User ->
-                openCreator(parsed.creator)
-            item.targetUrl != null -> android.widget.Toast.makeText(context, "该消息暂不支持应用内打开。", android.widget.Toast.LENGTH_SHORT).show()
-            else -> Unit
-        }
-    }
     val navigate: (Destination) -> Unit = { target ->
         translationModel.cancelPending()
         selectedProfile = null
@@ -481,6 +469,59 @@ fun NicoApp(
         searching = false
         destination = target
         myPage = MyPage.Account
+    }
+    val openNotification: (io.ericlee.niconeko.data.notifications.NotificationItem) -> Unit = { item ->
+        if (!item.read) model.markNotificationRead(item.id)
+        when (val action = resolveNotificationAction(item)) {
+            is NotificationAction.OpenVideo ->
+                openVideo(Video(action.id, action.title, "", countsKnown = false))
+            is NotificationAction.OpenLive ->
+                openLive(LiveProgram(id = action.id, title = action.title))
+            is NotificationAction.OpenCreator ->
+                openCreator(action.creator)
+            is NotificationAction.OpenSearch -> {
+                selectedProfile = null
+                profileReturnVideoId = null
+                searching = true
+                model.searchAll(action.query)
+            }
+            NotificationAction.OpenRanking -> navigate(Destination.Ranking)
+            NotificationAction.OpenLiveFeed -> {
+                navigate(Destination.Home)
+                homeLive = true
+            }
+            NotificationAction.OpenActivity -> navigate(Destination.Activity)
+            NotificationAction.OpenHistory -> {
+                selectedProfile = null
+                profileReturnVideoId = null
+                searching = false
+                destination = Destination.My
+                myPage = MyPage.History
+            }
+            NotificationAction.OpenWatchLater -> {
+                selectedProfile = null
+                profileReturnVideoId = null
+                searching = false
+                destination = Destination.My
+                myPage = MyPage.WatchLater
+            }
+            NotificationAction.OpenFavorites -> {
+                selectedProfile = null
+                profileReturnVideoId = null
+                searching = false
+                destination = Destination.My
+                myPage = MyPage.Favorites
+            }
+            is NotificationAction.OpenWebPage -> {
+                val opened = runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(action.url)))
+                }.isSuccess
+                if (!opened) {
+                    android.widget.Toast.makeText(context, "没有可打开该链接的应用", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            null -> Unit
+        }
     }
     LaunchedEffect(settings.autoTranslate, settings.translateComments) {
         if (!settings.autoTranslate && !settings.translateComments) translationModel.cancelPending()

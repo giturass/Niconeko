@@ -158,7 +158,7 @@ internal fun parseNotificationPage(data: JsonObject, offset: Int, base: HttpUrl)
         val onClick = item["onClick"] as? JsonObject
         NotificationItem(id, title, content?.text("title").orEmpty(),
             (content?.text("icon") ?: item.text("icon")).secureUrl(), item.text("createdAt").orEmpty(), read,
-            (onClick?.text("pc") ?: onClick?.text("sp")).officialUrl())
+            onClick?.text("pc").officialUrl() ?: onClick?.text("sp").officialUrl())
     }.distinctBy { it.id }
     if (raw.isNotEmpty() && items.isEmpty()) invalid()
     val next = data.text("nextUrl")?.takeIf(String::isNotBlank)?.let { value ->
@@ -180,8 +180,16 @@ private fun JsonObject.text(name: String) = (get(name) as? JsonPrimitive)?.conte
 private fun String?.secureUrl(): String? = this?.toHttpUrlOrNull()?.takeIf {
     it.isHttps && it.port == 443 && it.username.isEmpty() && it.password.isEmpty()
 }?.toString()
+private val officialNotificationDomains = setOf(
+    "nicovideo.jp",
+    "nico.ms",
+    "niconico.jp",
+    "chokaigi.jp",
+    "vocaloid-collection.jp",
+    "dwango.co.jp",
+)
 private fun String?.officialUrl(): String? = secureUrl()?.takeIf { url ->
-    val host = url.toHttpUrl().host
-    host == "nicovideo.jp" || host.endsWith(".nicovideo.jp")
+    val host = url.toHttpUrl().host.lowercase()
+    officialNotificationDomains.any { domain -> host == domain || host.endsWith(".$domain") }
 }
 private fun invalid(): Nothing = throw NotificationsException("消息通知返回了无法识别的数据，请重试。")

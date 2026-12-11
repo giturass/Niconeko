@@ -4,10 +4,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -16,9 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import io.ericlee.niconeko.data.account.AccountState
 import io.ericlee.niconeko.data.notifications.NotificationItem
@@ -27,7 +23,6 @@ import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.components.TranslatedTitleText
-import io.ericlee.niconeko.ui.navigation.parseNiconicoDeepLink
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -47,11 +42,7 @@ internal fun NotificationsScreen(
     onOpenTarget: (NotificationItem) -> Unit, onRequestPermission: () -> Unit,
 ) {
     val list = rememberLazyListState()
-    var detailItem by remember(account.revision) { mutableStateOf<NotificationItem?>(null) }
     LaunchedEffect(account.revision) { list.scrollToItem(0) }
-    val activeDetail = detailItem?.let { current ->
-        state.items.firstOrNull { it.id == current.id } ?: current
-    }
     val canLoadMore = account.hasSession && !state.requiresLogin && state.hasMore &&
         !state.loading && !state.loadingMore && state.error == null
     LaunchedEffect(list, state.items.size, canLoadMore) {
@@ -97,7 +88,7 @@ internal fun NotificationsScreen(
                             translationModel = translationModel,
                             onOpen = {
                                 if (!item.read) onMarkRead(item.id)
-                                detailItem = item
+                                onOpenTarget(item)
                             },
                         )
                     }
@@ -120,18 +111,6 @@ internal fun NotificationsScreen(
                 }
             }
         }
-    }
-    activeDetail?.let { item ->
-        NotificationDetailDialog(
-            item = item,
-            autoTranslate = autoTranslate,
-            translationModel = translationModel,
-            onDismiss = { detailItem = null },
-            onOpenTarget = {
-                detailItem = null
-                onOpenTarget(item)
-            },
-        )
     }
 }
 
@@ -188,100 +167,6 @@ private fun NotificationCard(
             if (!item.read) Badge()
         }
     }
-}
-
-@Composable
-private fun NotificationDetailDialog(
-    item: NotificationItem,
-    autoTranslate: Boolean,
-    translationModel: TranslationViewModel,
-    onDismiss: () -> Unit,
-    onOpenTarget: () -> Unit,
-) {
-    val hasDistinctBody = item.body.isNotBlank() && item.body != item.title
-    val hasInAppTarget = remember(item.targetUrl) { parseNiconicoDeepLink(item.targetUrl) != null }
-    val time = remember(item.createdAt) { formatNotificationTime(item.createdAt) }
-    val titleState by remember(item.title, translationModel) {
-        translationModel.stateFor(item.title)
-    }.collectAsStateWithLifecycle()
-    val bodyState by remember(item.body, hasDistinctBody, translationModel) {
-        translationModel.stateFor(if (hasDistinctBody) item.body else "")
-    }.collectAsStateWithLifecycle()
-    LaunchedEffect(item.id, autoTranslate, translationModel) {
-        if (autoTranslate) {
-            translationModel.translate(item.title, priority = true)
-            if (hasDistinctBody) translationModel.translate(item.body, priority = true)
-        }
-    }
-    val displayTitle = if (autoTranslate) titleState?.translated ?: item.title else item.title
-    val displayBody = if (autoTranslate) bodyState?.translated ?: item.body else item.body
-    val translating = autoTranslate && (titleState?.loading == true || (hasDistinctBody && bodyState?.loading == true))
-    val translationError = if (autoTranslate) titleState?.error ?: bodyState?.error else null
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(displayTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (time != null) {
-                    Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (hasDistinctBody) {
-                    Text(
-                        text = displayBody,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                if (translating) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Text("翻译中…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else if (translationError != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            translationError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = {
-                            translationModel.retry(item.title)
-                            if (hasDistinctBody) translationModel.retry(item.body)
-                        }) {
-                            Text("重试")
-                        }
-                    }
-                }
-            }
-        },
-        dismissButton = {
-            if (hasInAppTarget) {
-                TextButton(onClick = onDismiss) { Text("关闭") }
-            }
-        },
-        confirmButton = {
-            if (hasInAppTarget) {
-                TextButton(onClick = onOpenTarget) { Text("打开") }
-            } else {
-                TextButton(onClick = onDismiss) { Text("关闭") }
-            }
-        },
-    )
 }
 
 private fun formatNotificationTime(createdAt: String): String? = runCatching {
