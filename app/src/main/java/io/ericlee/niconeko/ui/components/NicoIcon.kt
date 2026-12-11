@@ -1,6 +1,7 @@
 package io.ericlee.niconeko.ui.components
 
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -44,6 +45,11 @@ enum class NicoSymbol(private val path: String) {
 }
 
 @Composable
-fun NicoIcon(symbol: NicoSymbol, description: String? = null, modifier: Modifier = Modifier) {
-    Icon(symbol.vector, contentDescription = description, modifier = modifier)
+fun NicoIcon(
+    symbol: NicoSymbol,
+    description: String? = null,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+) {
+    Icon(symbol.vector, contentDescription = description, modifier = modifier, tint = tint)
 }

@@ -1,5 +1,6 @@
 package io.ericlee.niconeko.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -24,9 +25,26 @@ import io.ericlee.niconeko.ui.components.compactCount
 
 @Composable
 internal fun AccountAvatar(avatarUrl: String?, onClick: () -> Unit) {
-    FilledTonalIconButton(onClick = onClick) {
-        if (!avatarUrl.isNullOrBlank()) AsyncImage(avatarUrl, "账号", Modifier.size(32.dp).clip(CircleShape))
-        else NicoIcon(NicoSymbol.Person, "账号")
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier.size(36.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (!avatarUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = avatarUrl,
+                    contentDescription = "账号",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                )
+            } else {
+                NicoIcon(NicoSymbol.Person, "账号", modifier = Modifier.size(20.dp))
+            }
+        }
     }
 }
 

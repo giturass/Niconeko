@@ -54,8 +54,15 @@ fun LiveBrowseScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NicoSearchField(query, { query = it }, "搜索直播、编号或链接", onSearch,
-                        showSubmitButton = false, tonal = true)
+                    NicoSearchField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = "搜索直播、编号或链接",
+                        onSearch = onSearch,
+                        showSubmitButton = false,
+                        tonal = true,
+                        trailingBadgeText = "lv 直达",
+                    )
                     if (state.query.isNotBlank()) Text("“${state.query}”的正在直播结果",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

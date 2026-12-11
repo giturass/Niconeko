@@ -1,14 +1,24 @@
 package io.ericlee.niconeko.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +30,9 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -46,11 +59,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.ericlee.niconeko.R
 import io.ericlee.niconeko.data.AppSettings
@@ -76,31 +93,157 @@ internal fun HomeHeader(
     onAccount: () -> Unit,
     avatarUrl: String?,
 ) {
-    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Image(
+            painter = painterResource(R.drawable.niconeko_logo),
+            contentDescription = stringResource(R.string.app_name),
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp)),
+        )
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.Center,
         ) {
-            Image(
-                painterResource(R.drawable.niconeko_logo),
-                stringResource(R.string.app_name),
-                Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)),
-            )
-            Text(
-                stringResource(R.string.app_name),
-                fontWeight = FontWeight.ExtraBold,
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
-            )
-            AccountAvatar(avatarUrl, onAccount)
+            HomeModeSwitcher(live = live, onVideo = onVideo, onLive = onLive)
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        AccountAvatar(avatarUrl, onAccount)
+    }
+}
+
+@Composable
+private fun HomeModeSwitcher(
+    live: Boolean,
+    onVideo: () -> Unit,
+    onLive: () -> Unit,
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val indicatorColor = if (isDark) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val activeContentColor = if (isDark) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimary
+    }
+    val inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val videoContentColor by animateColorAsState(
+        targetValue = if (!live) activeContentColor else inactiveContentColor,
+        label = "videoTabColor",
+    )
+    val liveContentColor by animateColorAsState(
+        targetValue = if (live) activeContentColor else inactiveContentColor,
+        label = "liveTabColor",
+    )
+    val liveDotColor = when {
+        isDark -> MaterialTheme.colorScheme.tertiary
+        live -> Color(0xFFFFB496)
+        else -> Color(0xFFE25B3A)
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .width(184.dp)
+            .height(40.dp),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(3.dp)
+                .selectableGroup(),
         ) {
-            FilterChip(selected = !live, onClick = onVideo, label = { Text("视频") })
-            FilterChip(selected = live, onClick = onLive, label = { Text("直播") })
+            val segmentWidth = maxWidth / 2
+            val indicatorOffset by animateDpAsState(
+                targetValue = if (live) segmentWidth else 0.dp,
+                animationSpec = spring(
+                    dampingRatio = 0.8f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "homeTabIndicatorOffset",
+            )
+            Surface(
+                shape = CircleShape,
+                color = indicatorColor,
+                shadowElevation = if (isDark) 0.dp else 2.dp,
+                modifier = Modifier
+                    .offset { IntOffset(indicatorOffset.roundToPx(), 0) }
+                    .width(segmentWidth)
+                    .fillMaxHeight(),
+            ) {}
+            Row(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .selectable(
+                            selected = !live,
+                            onClick = onVideo,
+                            role = Role.Tab,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NicoIcon(
+                        symbol = NicoSymbol.Play,
+                        modifier = Modifier.size(14.dp),
+                        tint = videoContentColor,
+                    )
+                    Text(
+                        text = "视频",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (!live) FontWeight.Bold else FontWeight.Medium,
+                        color = videoContentColor,
+                        maxLines = 1,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .selectable(
+                            selected = live,
+                            onClick = onLive,
+                            role = Role.Tab,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(liveDotColor.copy(alpha = if (live) 0.32f else 0.18f)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(liveDotColor),
+                        )
+                    }
+                    Text(
+                        text = "直播",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (live) FontWeight.Bold else FontWeight.Medium,
+                        color = liveContentColor,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -198,19 +341,57 @@ internal fun FeedScreen(
                 if (searchMode) {
                     NicoSearchField(query, { query = it }, "搜索视频、标题或日文标签", onSearch)
                 } else {
+                    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                     Surface(
                         onClick = onGoSearch,
-                        shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                        color = if (isDark) {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                        ),
+                        shadowElevation = if (isDark) 0.dp else 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
                     ) {
                         Row(
-                            Modifier.padding(18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = 15.dp, end = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            NicoIcon(NicoSymbol.Search)
-                            Text("发现下一个喜欢的视频", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            NicoIcon(
+                                symbol = NicoSymbol.Search,
+                                modifier = Modifier.size(19.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "搜索视频、标题或日文标签",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            ) {
+                                Text(
+                                    text = "中文找兴趣",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                     }
                 }
