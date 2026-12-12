@@ -37,7 +37,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationModel: TranslationViewModel,
     favorites: List<Video>, watchLater: List<Video>, onBack: () -> Unit, onOpen: (Video) -> Unit,
     onSave: (Video) -> Unit, onQueue: (Video) -> Unit, follow: FollowState = FollowState(),
-    onToggleFollow: () -> Unit = {}, onRefreshFollow: () -> Unit = {}, onLogin: () -> Unit = {}) {
+    onToggleFollow: () -> Unit = {}, onRefreshFollow: () -> Unit = {}, onLogin: () -> Unit = {},
+    isSelf: Boolean = false) {
     val scope = rememberCoroutineScope()
     val source = remember { CreatorProfileRepository() }
     val controller = remember(creator.key) { CreatorProfileController(creator, scope, source) }
@@ -65,7 +66,15 @@ fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationMod
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
         MediumFlexibleTopAppBar(
-            title = { Text(if (creator.type == CreatorType.Channel) "频道主页" else "UP 主主页") },
+            title = {
+                Text(
+                    when {
+                        isSelf -> "我的主页"
+                        creator.type == CreatorType.Channel -> "频道主页"
+                        else -> "UP 主主页"
+                    },
+                )
+            },
             scrollBehavior = scrollBehavior,
             navigationIcon = { IconButton(onClick = onBack) { NicoIcon(NicoSymbol.Back, "返回") } })
     }) { insets ->
@@ -93,7 +102,9 @@ fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationMod
                                 state.profile?.followerCount?.let { Text("${compactCount(it)} 粉丝",
                                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
-                            CreatorFollowButton(relation, onToggleFollow, onRefreshFollow, onLogin)
+                            if (!isSelf) {
+                                CreatorFollowButton(relation, onToggleFollow, onRefreshFollow, onLogin)
+                            }
                         }
                         if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)

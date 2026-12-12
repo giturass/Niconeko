@@ -19,6 +19,11 @@ import io.ericlee.niconeko.data.account.AccountRepository
 import io.ericlee.niconeko.data.account.AccountSocialController
 import io.ericlee.niconeko.data.account.AccountSocialService
 import io.ericlee.niconeko.data.account.AccountSocialState
+import io.ericlee.niconeko.data.account.SocialRelationItem
+import io.ericlee.niconeko.data.account.SocialRelationsController
+import io.ericlee.niconeko.data.account.SocialRelationsRepository
+import io.ericlee.niconeko.data.account.SocialRelationsState
+import io.ericlee.niconeko.data.account.SocialTab
 import io.ericlee.niconeko.data.notifications.NotificationsController
 import io.ericlee.niconeko.data.notifications.NotificationsRepository
 import io.ericlee.niconeko.data.notifications.NotificationsState
@@ -82,8 +87,15 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         .retryOnConnectionFailure(false).build())
     private val rankingController = RankingController(viewModelScope, community)
     private val activityController = ActivityController(viewModelScope, community)
+    private val followRepository = FollowRepository(accountRepository::sessionCookie)
     private val followController = FollowController(viewModelScope,
-        FollowRepository(accountRepository::sessionCookie), onChanged = ::onFollowChanged)
+        followRepository, onChanged = ::onFollowChanged)
+    private val socialRelationsController = SocialRelationsController(
+        scope = viewModelScope,
+        source = SocialRelationsRepository(accountRepository::sessionCookie),
+        followSource = followRepository,
+        onChanged = ::onFollowChanged,
+    )
     private var selectedCreator: Creator? = null
     val follow = followController.state
     private var accountJob: Job? = null
@@ -103,6 +115,14 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         if (account.hasSession && account.profile?.userId == social.userId && account.revision == social.accountRevision) social
         else AccountSocialState(accountRevision = account.revision)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, AccountSocialState())
+    val socialRelations = combine(account, socialRelationsController.state) { account, relations ->
+        if (account.revision == relations.accountRevision) relations
+        else SocialRelationsState(
+            accountRevision = account.revision,
+            activeTab = relations.activeTab,
+            requiresLogin = !account.hasSession,
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, SocialRelationsState())
     val ranking = rankingController.state
     val activities = activityController.state
 
@@ -134,6 +154,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
                 systemNotifications.accountChanged(notificationUser, snapshot.revision)
                 notificationsController.accountChanged(notificationUser, snapshot.revision)
                 socialController.select(snapshot.profile?.userId.takeIf { snapshot.hasSession }, snapshot.revision)
+                socialRelationsController.accountChanged(snapshot.revision, snapshot.hasSession)
                 actionController.accountChanged(snapshot.revision, snapshot.hasSession)
                 remoteLibraryController.accountChanged(snapshot.revision, snapshot.hasSession)
                 liveController.accountChanged(snapshot.revision, snapshot.hasSession)
@@ -197,6 +218,18 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         socialController.refresh()
     }
     fun cancelAccountSocial() = socialController.cancel()
+    fun selectSocialRelations(active: Boolean, initialTab: SocialTab? = null) {
+        val snapshot = account.value
+        socialRelationsController.accountChanged(snapshot.revision, snapshot.hasSession)
+        socialRelationsController.activate(active, initialTab)
+    }
+    fun selectSocialTab(tab: SocialTab) = socialRelationsController.selectTab(tab)
+    fun refreshSocialRelations() = socialRelationsController.refresh()
+    fun loadMoreSocialRelations() = socialRelationsController.loadMore()
+    fun unfollowRelation(item: SocialRelationItem) = socialRelationsController.unfollow(item)
+    fun toggleFollowRelation(item: SocialRelationItem) = socialRelationsController.toggleFollow(item)
+    fun dismissSocialActionError() = socialRelationsController.dismissActionError()
+    fun cancelSocialRelations() = socialRelationsController.cancelFetches()
     fun notificationsAllowed(): Boolean = systemNotifications.permissionAvailable()
     fun onNotificationPermissionChanged() = systemNotifications.permissionChanged()
     fun setNotificationsForeground(active: Boolean) {

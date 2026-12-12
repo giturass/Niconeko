@@ -15,5 +15,6 @@ enum class AppPage {
     History,
     Favorites,
     WatchLater,
+    Social,
     Settings,
 }

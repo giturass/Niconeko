@@ -8,6 +8,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import io.ericlee.niconeko.data.account.OfficialLoginPolicy
+import io.ericlee.niconeko.data.account.SocialTab
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -66,6 +67,7 @@ import io.ericlee.niconeko.data.live.parseLiveProgramId
 import io.ericlee.niconeko.data.live.toPlaybackItem
 import io.ericlee.niconeko.ui.live.LiveBrowseScreen
 import io.ericlee.niconeko.ui.components.*
+import io.ericlee.niconeko.ui.account.SocialRelationsScreen
 import io.ericlee.niconeko.ui.actions.FavoritePickerSheet
 import io.ericlee.niconeko.ui.actions.VideoActionLoginDialog
 import io.ericlee.niconeko.ui.actions.MyAccountScreen
@@ -95,7 +97,7 @@ private enum class Destination(val label: String, val symbol: NicoSymbol) {
     Activity("动态", NicoSymbol.Activity), My("我的", NicoSymbol.Person),
 }
 
-private enum class MyPage { Account, Notifications, History, Favorites, WatchLater, Settings }
+private enum class MyPage { Account, Notifications, History, Favorites, WatchLater, Social, Settings }
 
 @Composable
 private fun DestinationIcon(
@@ -242,6 +244,7 @@ fun NicoApp(
     val watchLaterIds = remember(watchLater) { watchLater.mapTo(HashSet(watchLater.size)) { it.id } }
     var destination by rememberSaveable { mutableStateOf(Destination.Home) }
     var myPage by rememberSaveable { mutableStateOf(MyPage.Account) }
+    var socialInitialTab by rememberSaveable { mutableStateOf(SocialTab.Following) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var homeLive by rememberSaveable { mutableStateOf(false) }
     var showAccountSheet by remember { mutableStateOf(false) }
@@ -250,6 +253,7 @@ fun NicoApp(
     var switchingTo by remember { mutableStateOf<String?>(null) }
     val account by model.account.collectAsStateWithLifecycle()
     val accountSocial by model.accountSocial.collectAsStateWithLifecycle()
+    val socialRelations by model.socialRelations.collectAsStateWithLifecycle()
     val notifications by model.notifications.collectAsStateWithLifecycle()
     val openAccountLogin: () -> Unit = {
         if (account.savedAccounts.isNotEmpty()) showSwitcherSheet = true else showLogin = true
@@ -337,6 +341,10 @@ fun NicoApp(
         !searching && profile == null && (video == null || minimized) && !inPictureInPicture
     val showingNotifications = destination == Destination.My && myPage == MyPage.Notifications &&
         !searching && profile == null && (video == null || minimized) && !inPictureInPicture
+    val showingSocialRelations = destination == Destination.My && myPage == MyPage.Social &&
+        !searching && profile == null && (video == null || minimized) && !inPictureInPicture
+    val profileIsSelf = profile != null && account.hasSession &&
+        profile.type == CreatorType.User && profile.id == account.profile?.userId
     LaunchedEffect(showingNotifications, account.hasSession) {
         if (showingNotifications && account.hasSession && Build.VERSION.SDK_INT >= 33 &&
             !permissionPreferences.getBoolean("requested", false) && ContextCompat.checkSelfPermission(context,
@@ -361,11 +369,11 @@ fun NicoApp(
         if (it.isLive) CreatorPresentation(creator = it.creator?.takeIf(Creator::isValid))
         else rememberCreator(it, enabled = !minimized && !inPictureInPicture)
     }
-    LaunchedEffect(profile, creator?.creator, video?.id, minimized, inPictureInPicture) {
+    LaunchedEffect(profile, profileIsSelf, creator?.creator, video?.id, minimized, inPictureInPicture) {
         when {
             inPictureInPicture -> model.clearCreator()
             video != null && !minimized -> model.selectCreator(creator?.creator)
-            profile != null -> model.selectCreator(profile)
+            profile != null && !profileIsSelf -> model.selectCreator(profile)
             else -> model.clearCreator()
         }
     }
@@ -377,10 +385,14 @@ fun NicoApp(
     }
     LaunchedEffect(showingHistory, account.revision) { model.selectWatchHistory(showingHistory) }
     LaunchedEffect(showingNotifications, account.revision) { model.selectNotifications(showingNotifications) }
+    LaunchedEffect(showingSocialRelations, socialInitialTab, account.revision) {
+        model.selectSocialRelations(showingSocialRelations, if (showingSocialRelations) socialInitialTab else null)
+    }
     val activeActionsVideo by rememberUpdatedState(video?.takeIf { !it.isLive && !minimized && !inPictureInPicture })
     val showingLiveFeed by rememberUpdatedState(destination == Destination.Home && homeLive && !searching && profile == null && (video == null || minimized))
     val showingHomeFeed by rememberUpdatedState(destination == Destination.Home && !homeLive && !searching && profile == null && (video == null || minimized))
     val resumedHistory by rememberUpdatedState(showingHistory)
+    val resumedSocialRelations by rememberUpdatedState(showingSocialRelations)
     val resumedLibraryKind by rememberUpdatedState(activeLibraryKind)
     val accountSheetVisible by rememberUpdatedState(showAccountSheet || showSwitcherSheet)
     val showingMyAccount by rememberUpdatedState(destination == Destination.My && myPage == MyPage.Account &&
@@ -392,6 +404,7 @@ fun NicoApp(
                     model.cancelVideoActions(); model.cancelRemoteLibrary(); model.cancelLive()
                     model.cancelHome(); model.cancelWatchHistory()
                     model.cancelAccountSocial()
+                    model.cancelSocialRelations()
                     model.setNotificationsForeground(false)
                 }
                 Lifecycle.Event.ON_START -> {
@@ -402,6 +415,7 @@ fun NicoApp(
                     if (showingLiveFeed) model.resumeLive()
                     if (showingHomeFeed) model.resumeHome()
                     if (resumedHistory) model.selectWatchHistory(true)
+                    if (resumedSocialRelations) model.selectSocialRelations(true)
                     if (showingMyAccount || accountSheetVisible) model.refreshAccountSocial()
                 }
                 else -> Unit
@@ -421,6 +435,7 @@ fun NicoApp(
         model.clearCreator(); model.selectVideoActions(null); model.selectRemoteLibrary(null); model.cancelLive()
         model.cancelHome(); model.cancelWatchHistory()
         model.cancelAccountSocial()
+        model.cancelSocialRelations()
         model.selectNotifications(false)
     } }
     val openVideo: (Video) -> Unit = {
@@ -450,6 +465,31 @@ fun NicoApp(
         selectedProfile = null
         if (video != null && video.id == profileReturnVideoId) minimized = false
         profileReturnVideoId = null
+    }
+    val openSelfProfile: () -> Unit = {
+        val currentProfile = account.profile
+        if (account.hasSession && currentProfile != null) {
+            openCreator(
+                Creator(
+                    id = currentProfile.userId,
+                    name = currentProfile.nickname,
+                    type = CreatorType.User,
+                    iconUrl = currentProfile.avatarUrl.orEmpty(),
+                ),
+            )
+        }
+    }
+    val openSocialRelations: (SocialTab) -> Unit = { tab ->
+        if (account.hasSession) {
+            translationModel.cancelPending()
+            selectedProfile = null
+            profileReturnVideoId = null
+            searching = false
+            destination = Destination.My
+            socialInitialTab = tab
+            myPage = MyPage.Social
+            model.selectSocialTab(tab)
+        }
     }
     val openDeepLink: (DeepLinkTarget) -> Unit = { target ->
         when (target) {
@@ -550,6 +590,7 @@ fun NicoApp(
                 MyPage.History -> AppPage.History
                 MyPage.Favorites -> AppPage.Favorites
                 MyPage.WatchLater -> AppPage.WatchLater
+                MyPage.Social -> AppPage.Social
                 MyPage.Settings -> AppPage.Settings
             }
             destination == Destination.Home -> AppPage.Home
@@ -619,7 +660,8 @@ fun NicoApp(
                                             onBack = closeCreator, onOpen = openVideo,
                                             onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
                                             follow = follow, onToggleFollow = model::toggleFollow,
-                                            onRefreshFollow = model::refreshFollow, onLogin = openAccountLogin)
+                                            onRefreshFollow = model::refreshFollow, onLogin = openAccountLogin,
+                                            isSelf = profileIsSelf)
                                         searching || destination == Destination.Home -> {
                                             Column(Modifier.fillMaxSize()) {
                                             androidx.compose.animation.AnimatedVisibility(visible = !searching) {
@@ -687,6 +729,22 @@ fun NicoApp(
                                             onMarkRead = model::markNotificationRead,
                                             onOpenTarget = openNotification, onRequestPermission = requestNotificationPermission,
                                         )
+                                        destination == Destination.My && myPage == MyPage.Social -> SocialRelationsScreen(
+                                            state = socialRelations,
+                                            account = account,
+                                            onBack = { myPage = MyPage.Account },
+                                            onLogin = openAccountLogin,
+                                            onSelectTab = { tab ->
+                                                socialInitialTab = tab
+                                                model.selectSocialTab(tab)
+                                            },
+                                            onRefresh = model::refreshSocialRelations,
+                                            onLoadMore = model::loadMoreSocialRelations,
+                                            onUnfollow = model::unfollowRelation,
+                                            onToggleFollow = model::toggleFollowRelation,
+                                            onOpenCreator = openCreator,
+                                            onDismissActionError = model::dismissSocialActionError,
+                                        )
                                         destination == Destination.My && myPage != MyPage.Account -> AccountLibraryScreen(
                                             kind = myPage.name, state = remoteLibrary,
                                             account = account, settings = settings, translationModel = translationModel,
@@ -700,6 +758,9 @@ fun NicoApp(
                                         destination == Destination.My -> MyAccountScreen(account, accountSocial,
                                             onLogin = openAccountLogin, onLogout = model::logout,
                                             onRefreshSocial = model::refreshAccountSocial,
+                                            onOpenProfile = openSelfProfile,
+                                            onOpenFollowers = { openSocialRelations(SocialTab.Followers) },
+                                            onOpenFollowing = { openSocialRelations(SocialTab.Following) },
                                             onNotifications = { myPage = MyPage.Notifications },
                                             onHistory = { myPage = MyPage.History },
                                             onFavorites = { myPage = MyPage.Favorites },
@@ -782,7 +843,10 @@ fun NicoApp(
         }
         if (showAccountSheet) ProfileSheet(account, { showAccountSheet = false },
             onLogin = { showAccountSheet = false; openAccountLogin() }, onLogout = model::logout,
-            social = accountSocial, onRefreshSocial = model::refreshAccountSocial)
+            social = accountSocial, onRefreshSocial = model::refreshAccountSocial,
+            onOpenProfile = { showAccountSheet = false; openSelfProfile() },
+            onOpenFollowers = { showAccountSheet = false; openSocialRelations(SocialTab.Followers) },
+            onOpenFollowing = { showAccountSheet = false; openSocialRelations(SocialTab.Following) })
         if (showSwitcherSheet) AccountSwitcherSheet(account, {
                 if (switchingTo != null) model.cancelLogin()
                 switchingTo = null

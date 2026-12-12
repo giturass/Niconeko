@@ -34,13 +34,23 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable
 internal fun MyAccountScreen(account: AccountState, social: AccountSocialState, onLogin: () -> Unit,
     onLogout: () -> Unit, onRefreshSocial: () -> Unit,
+    onOpenProfile: () -> Unit, onOpenFollowers: () -> Unit, onOpenFollowing: () -> Unit,
     onNotifications: () -> Unit, onHistory: () -> Unit, onFavorites: () -> Unit,
     onWatchLater: () -> Unit, onSettings: () -> Unit, unreadCount: Int? = null, hasUnread: Boolean = false) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("我的", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        AccountCard(account, social, onLogin, onLogout, onRefreshSocial)
+        AccountCard(
+            state = account,
+            social = social,
+            onLogin = onLogin,
+            onLogout = onLogout,
+            onRefreshSocial = onRefreshSocial,
+            onOpenProfile = onOpenProfile,
+            onOpenFollowers = onOpenFollowers,
+            onOpenFollowing = onOpenFollowing,
+        )
         SegmentedCardGroup {
             MyPageEntry(0, 4, NicoSymbol.Bell, "消息通知", onNotifications, unreadCount, hasUnread)
             MyPageEntry(1, 4, NicoSymbol.History, "观看记录", onHistory)

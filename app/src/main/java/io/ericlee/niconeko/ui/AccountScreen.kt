@@ -2,6 +2,7 @@ package io.ericlee.niconeko.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -81,6 +82,9 @@ internal fun AccountCard(
     onLogin: () -> Unit,
     onLogout: () -> Unit,
     onRefreshSocial: () -> Unit,
+    onOpenProfile: () -> Unit = {},
+    onOpenFollowers: () -> Unit = {},
+    onOpenFollowing: () -> Unit = {},
 ) {
     val profile = state.profile
     val signedIn = state.hasSession
@@ -144,6 +148,7 @@ internal fun AccountCard(
                         ExpressiveAccountAvatar(
                             avatarUrl = profile?.avatarUrl,
                             signedIn = signedIn,
+                            onClick = if (signedIn && profile != null) onOpenProfile else null,
                         )
                         Column(
                             modifier = Modifier.weight(1f),
@@ -240,11 +245,13 @@ internal fun AccountCard(
                             AccountMetricTile(
                                 count = social.counts?.followerCount,
                                 label = "粉丝",
+                                onClick = onOpenFollowers,
                                 modifier = Modifier.weight(1f),
                             )
                             AccountMetricTile(
                                 count = social.counts?.followingCount,
                                 label = "关注",
+                                onClick = onOpenFollowing,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -424,13 +431,18 @@ private fun buildCookiePath(
 }
 
 @Composable
-private fun ExpressiveAccountAvatar(avatarUrl: String?, signedIn: Boolean) {
+private fun ExpressiveAccountAvatar(
+    avatarUrl: String?,
+    signedIn: Boolean,
+    onClick: (() -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
     if (signedIn) {
         Box(
             modifier = Modifier
                 .size(58.dp)
                 .clip(ExpressiveCookieShape)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
                 .background(colors.primary)
                 .padding(1.5.dp)
                 .clip(ExpressiveCookieShape)
@@ -472,14 +484,14 @@ private fun ExpressiveAccountAvatar(avatarUrl: String?, signedIn: Boolean) {
 }
 
 @Composable
-private fun AccountMetricTile(count: Long?, label: String, modifier: Modifier = Modifier) {
+private fun AccountMetricTile(
+    count: Long?,
+    label: String,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surfaceContainerLowest,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
-    ) {
+    val content: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -504,17 +516,53 @@ private fun AccountMetricTile(count: Long?, label: String, modifier: Modifier = 
             )
         }
     }
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = RoundedCornerShape(16.dp),
+            color = colors.surfaceContainerLowest,
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+            content = content,
+        )
+    } else {
+        Surface(
+            modifier = modifier,
+            shape = RoundedCornerShape(16.dp),
+            color = colors.surfaceContainerLowest,
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+            content = content,
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ProfileSheet(state: AccountState, onDismiss: () -> Unit, onLogin: () -> Unit,
-    onLogout: () -> Unit, social: AccountSocialState, onRefreshSocial: () -> Unit) {
+internal fun ProfileSheet(
+    state: AccountState,
+    onDismiss: () -> Unit,
+    onLogin: () -> Unit,
+    onLogout: () -> Unit,
+    social: AccountSocialState,
+    onRefreshSocial: () -> Unit,
+    onOpenProfile: () -> Unit = {},
+    onOpenFollowers: () -> Unit = {},
+    onOpenFollowing: () -> Unit = {},
+) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            AccountCard(state, social, onLogin, onLogout, onRefreshSocial)
+            AccountCard(
+                state = state,
+                social = social,
+                onLogin = onLogin,
+                onLogout = onLogout,
+                onRefreshSocial = onRefreshSocial,
+                onOpenProfile = onOpenProfile,
+                onOpenFollowers = onOpenFollowers,
+                onOpenFollowing = onOpenFollowing,
+            )
         }
     }
 }
