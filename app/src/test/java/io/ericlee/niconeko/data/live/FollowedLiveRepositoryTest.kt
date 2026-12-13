@@ -4,13 +4,19 @@ import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,6 +54,8 @@ class FollowedLiveRepositoryTest {
                   {
                     "id": "lv352004200",
                     "title": "限定生放送",
+                    "userId": "99999",
+                    "userName": "管理ユーザー",
                     "providerType": "channel",
                     "status": "ON_AIR",
                     "isMemberOnly": true,
@@ -130,6 +138,225 @@ class FollowedLiveRepositoryTest {
         val metaError = runCatching { parseFollowedOnAirLive(metaRoot) }.exceptionOrNull()
         assertTrue(metaError is LiveDiscoveryException)
         assertTrue((metaError as LiveDiscoveryException).requiresLogin)
+    }
+
+    @Test fun parsesCreatorOnAirLiveForUserAndChannelAndIgnoresEndedPrograms() {
+        val userCreator = Creator("132489282", "ユーザー配信", type = CreatorType.User)
+        val userRoot = Json.parseToJsonElement(
+            """
+            {
+              "meta": { "status": 200 },
+              "data": {
+                "programsList": [
+                  {
+                    "id": { "value": "lv352009999" },
+                    "program": {
+                      "title": "次の予約枠",
+                      "provider": "COMMUNITY",
+                      "schedule": { "status": "BEFORE_RELEASE" }
+                    }
+                  },
+                  {
+                    "id": { "value": "lv352004501" },
+                    "program": {
+                      "title": "今やってる雑談",
+                      "provider": "COMMUNITY",
+                      "schedule": { "status": "ON_AIR" }
+                    },
+                    "programProvider": {
+                      "name": "配信者U",
+                      "icons": { "uri150x150": "https://secure-dcdn.cdn.nimg.jp/nicoaccount/usericon/13248/132489282.jpg" }
+                    },
+                    "thumbnail": {
+                      "listing": { "middle": "https://nicolive.cdn.nimg.jp/live/simg/img/u_mid.jpg" }
+                    },
+                    "statistics": {
+                      "viewers": { "value": 420 },
+                      "comments": { "value": 95 }
+                    }
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val userProgram = parseCreatorOnAirLive(userRoot, userCreator)
+        assertNotNull(userProgram)
+        assertEquals("lv352004501", userProgram!!.id)
+        assertEquals("配信者U", userProgram.providerName)
+        assertEquals("https://secure-dcdn.cdn.nimg.jp/nicoaccount/usericon/13248/132489282.jpg", userProgram.providerIconUrl)
+        assertEquals("https://nicolive.cdn.nimg.jp/live/simg/img/u_mid.jpg", userProgram.thumbnailUrl)
+        assertEquals(CreatorType.User, userProgram.creator?.type)
+        assertEquals("132489282", userProgram.creator?.id)
+        assertEquals(420L, userProgram.viewerCount)
+        assertEquals(95L, userProgram.commentCount)
+
+        val channelCreator = Creator("2648319", "仮チャンネル", type = CreatorType.Channel)
+        val channelRoot = Json.parseToJsonElement(
+            """
+            {
+              "meta": { "status": 200 },
+              "data": {
+                "programsList": [
+                  {
+                    "id": { "value": "lv352004602" },
+                    "program": {
+                      "title": "チャンネル公式放送",
+                      "provider": "CHANNEL",
+                      "schedule": { "status": "ON_AIR" }
+                    },
+                    "socialGroup": {
+                      "socialGroupId": "ch2648319",
+                      "name": "公式チャンネル名",
+                      "thumbnail": "https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/ch2648319.jpg"
+                    },
+                    "thumbnail": {
+                      "listing": { "xlarge": { "value": "https://nicolive.cdn.nimg.jp/live/simg/img/ch_xl.jpg" } }
+                    }
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val channelProgram = parseCreatorOnAirLive(channelRoot, channelCreator)
+        assertNotNull(channelProgram)
+        assertEquals("lv352004602", channelProgram!!.id)
+        assertEquals("公式チャンネル名", channelProgram.providerName)
+        assertEquals("https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/ch2648319.jpg", channelProgram.providerIconUrl)
+        assertEquals("https://nicolive.cdn.nimg.jp/live/simg/img/ch_xl.jpg", channelProgram.thumbnailUrl)
+        assertEquals(CreatorType.Channel, channelProgram.creator?.type)
+        assertEquals("2648319", channelProgram.creator?.id)
+
+        val endedRoot = Json.parseToJsonElement(
+            """
+            {
+              "meta": { "status": 200 },
+              "data": {
+                "programsList": [
+                  {
+                    "id": { "value": "lv352004700" },
+                    "program": {
+                      "title": "終わった枠",
+                      "provider": "COMMUNITY",
+                      "schedule": { "status": "ENDED" }
+                    }
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        assertNull(parseCreatorOnAirLive(endedRoot, userCreator))
+    }
+
+    @Test fun creatorOnAirSendsOfficialProviderParametersForUsersAndChannels() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"meta":{"status":200},"data":{"programsList":[]}}""",
+                ),
+            )
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"meta":{"status":200},"data":{"programsList":[]}}""",
+                ),
+            )
+            val repo = FollowedLiveRepository(
+                client = OkHttpClient(),
+                endpoint = server.url("/api/programs/following"),
+                creatorHistoryEndpoint = server.url("/front/api/v2/user-broadcast-history"),
+            )
+
+            assertNull(repo.creatorOnAir(Creator("132489282", "U", type = CreatorType.User)))
+            assertNull(repo.creatorOnAir(Creator("2648319", "C", type = CreatorType.Channel)))
+
+            val userReq = server.takeRequest()
+            assertEquals("132489282", userReq.requestUrl?.queryParameter("providerId"))
+            assertEquals("user", userReq.requestUrl?.queryParameter("providerType"))
+            assertEquals("no-cache", userReq.getHeader("Cache-Control"))
+
+            val channelReq = server.takeRequest()
+            assertEquals("ch2648319", channelReq.requestUrl?.queryParameter("providerId"))
+            assertEquals("channel", channelReq.requestUrl?.queryParameter("providerType"))
+        }
+    }
+
+    @Test fun newlyFollowedLiveCreatorAppearsImmediatelyBeforeFollowingEndpointPropagates() = runTest {
+        var now = 1_000L
+        val creatorNew = Creator(id = "777", name = "New Live UP", type = CreatorType.User)
+        val creatorExisting = Creator(id = "888", name = "Existing UP", type = CreatorType.User)
+        val liveNew = LiveProgram(id = "lv777", title = "Fresh Live", providerName = "New Live UP", status = "ON_AIR", creator = creatorNew)
+        val liveExisting = LiveProgram(id = "lv888", title = "Existing Live", providerName = "Existing UP", status = "ON_AIR", creator = creatorExisting)
+        var serverSynced = false
+        var probeCalls = 0
+        val source = object : FollowedLiveSource {
+            override suspend fun followedOnAir(sessionCookie: String): List<LiveProgram> =
+                if (serverSynced) listOf(liveExisting, liveNew) else listOf(liveExisting)
+
+            override suspend fun creatorOnAir(creator: Creator): LiveProgram? {
+                probeCalls += 1
+                return if (creator.key == creatorNew.key) liveNew else null
+            }
+        }
+        val controller = FollowedLiveController(this, source, { "user_session_1_aaa" }, clock = { now })
+        controller.accountChanged(revision = 1, hasSession = true)
+
+        // User follows a creator who is currently broadcasting and opens Activity immediately.
+        controller.onFollowChanged(creatorNew, following = true)
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv777", "lv888"), controller.state.value.programs.map { it.id })
+        assertEquals(1, probeCalls)
+
+        // Once the following endpoint catches up, no duplicate is emitted and probing stops.
+        serverSynced = true
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv888", "lv777"), controller.state.value.programs.map { it.id })
+        assertEquals(2, probeCalls)
+
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv888", "lv777"), controller.state.value.programs.map { it.id })
+        assertEquals(2, probeCalls)
+    }
+
+    @Test fun unfollowingOrEndingNewlyFollowedCreatorRemovesItAndProbeFailureDegradesGracefully() = runTest {
+        val creatorNew = Creator(id = "777", name = "New Live UP", type = CreatorType.User)
+        val creatorBroken = Creator(id = "999", name = "Timeout UP", type = CreatorType.Channel)
+        val liveNew = LiveProgram(id = "lv777", title = "Fresh Live", providerName = "New Live UP", status = "ON_AIR", creator = creatorNew)
+        val liveExisting = LiveProgram(id = "lv888", title = "Existing Live", providerName = "Existing UP", status = "ON_AIR")
+        val source = object : FollowedLiveSource {
+            override suspend fun followedOnAir(sessionCookie: String): List<LiveProgram> = listOf(liveExisting)
+            override suspend fun creatorOnAir(creator: Creator): LiveProgram? = when (creator.key) {
+                creatorNew.key -> liveNew
+                creatorBroken.key -> throw LiveDiscoveryException("timeout")
+                else -> null
+            }
+        }
+        val controller = FollowedLiveController(this, source, { "user_session_1_aaa" }, clock = { 1_000L })
+        controller.accountChanged(revision = 1, hasSession = true)
+        controller.onFollowChanged(creatorNew, following = true)
+        controller.onFollowChanged(creatorBroken, following = true)
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv777", "lv888"), controller.state.value.programs.map { it.id })
+
+        // Ending the newly followed broadcast removes it immediately and keeps it suppressed.
+        controller.onProgramEnded("lv777")
+        assertEquals(listOf("lv888"), controller.state.value.programs.map { it.id })
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv888"), controller.state.value.programs.map { it.id })
+
+        // Switching accounts clears pending follow probes so they never leak across accounts.
+        controller.accountChanged(revision = 2, hasSession = true)
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv888"), controller.state.value.programs.map { it.id })
     }
 
     @Test fun unfollowingRemovesCreatorImmediatelyAndSuppressesStaleResponseUntilRefollowOrExpiry() = runTest {

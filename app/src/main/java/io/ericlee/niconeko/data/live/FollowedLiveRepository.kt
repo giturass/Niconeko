@@ -12,6 +12,9 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +43,7 @@ import okhttp3.Response
 
 interface FollowedLiveSource {
     suspend fun followedOnAir(sessionCookie: String): List<LiveProgram>
+    suspend fun creatorOnAir(creator: Creator): LiveProgram? = null
 }
 
 data class FollowedLiveState(
@@ -52,11 +56,14 @@ data class FollowedLiveState(
 
 /**
  * Fetches currently on-air programs from followed users and channels via Niconico Live's
- * real-time following programs endpoint (`sp.live.nicovideo.jp/api/programs/following`).
+ * real-time following programs endpoint (`sp.live.nicovideo.jp/api/programs/following`),
+ * and probes individual creators via `live.nicovideo.jp/front/api/v2/user-broadcast-history`
+ * to bridge Niconico's short follow-graph propagation delay right after a new follow.
  */
 class FollowedLiveRepository(
     client: OkHttpClient = NetworkClient.shared,
     private val endpoint: HttpUrl = ENDPOINT.toHttpUrl(),
+    private val creatorHistoryEndpoint: HttpUrl = CREATOR_HISTORY_ENDPOINT.toHttpUrl(),
 ) : FollowedLiveSource {
     private val client = client.newBuilder()
         .cookieJar(CookieJar.NO_COOKIES)
@@ -93,9 +100,35 @@ class FollowedLiveRepository(
         return parseFollowedOnAirLive(root)
     }
 
+    override suspend fun creatorOnAir(creator: Creator): LiveProgram? {
+        currentCoroutineContext().ensureActive()
+        if (!creator.isValid) return null
+        val (providerId, providerType) = when (creator.type) {
+            CreatorType.User -> creator.id to "user"
+            CreatorType.Channel -> "ch${creator.id}" to "channel"
+        }
+        val url = creatorHistoryEndpoint.newBuilder()
+            .addQueryParameter("providerId", providerId)
+            .addQueryParameter("providerType", providerType)
+            .addQueryParameter("offset", "0")
+            .addQueryParameter("limit", CREATOR_HISTORY_LIMIT.toString())
+            .addQueryParameter("withTotalCount", "false")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", ClientIdentity.USER_AGENT)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
+            .build()
+        val root = client.newCall(request).awaitFollowedLiveJson()
+        return parseCreatorOnAirLive(root, creator)
+    }
+
     companion object {
         const val ENDPOINT = "https://sp.live.nicovideo.jp/api/programs/following"
+        const val CREATOR_HISTORY_ENDPOINT = "https://live.nicovideo.jp/front/api/v2/user-broadcast-history"
         private const val DEFAULT_ONAIR_LIMIT = 100
+        private const val CREATOR_HISTORY_LIMIT = 3
     }
 }
 
@@ -122,6 +155,7 @@ internal fun parseFollowedOnAirLive(root: JsonObject): List<LiveProgram> {
         if (normalizedStatus != null && normalizedStatus != "ON_AIR" && normalizedStatus != "ONAIR") {
             return@mapNotNull null
         }
+        val providerType = item.textField("providerType")?.trim()?.lowercase()
         val socialGroup = item["socialGroup"] as? JsonObject
         val userId = item.textField("userId")?.trim()
             ?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) && (it.toLongOrNull() ?: 0L) > 0L }
@@ -133,23 +167,24 @@ internal fun parseFollowedOnAirLive(root: JsonObject): List<LiveProgram> {
             ?.takeIf { it.startsWith("ch") }
             ?.removePrefix("ch")
             ?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) && (it.toLongOrNull() ?: 0L) > 0L }
+        val isChannel = providerType == "channel" || channelId != null
         val creator = when {
+            isChannel && channelId != null -> Creator(
+                id = channelId,
+                name = groupName.ifBlank { userName },
+                iconUrl = groupIconUrl.ifBlank { ownerIconUrl },
+                type = CreatorType.Channel,
+            ).takeIf(Creator::isValid)
             userId != null -> Creator(
                 id = userId,
                 name = userName,
                 iconUrl = ownerIconUrl,
                 type = CreatorType.User,
             ).takeIf(Creator::isValid)
-            channelId != null -> Creator(
-                id = channelId,
-                name = groupName,
-                iconUrl = groupIconUrl,
-                type = CreatorType.Channel,
-            ).takeIf(Creator::isValid)
             else -> null
         }
-        val providerName = userName.ifBlank { groupName }
-        val providerIconUrl = ownerIconUrl.ifBlank { groupIconUrl }
+        val providerName = if (isChannel) groupName.ifBlank { userName } else userName.ifBlank { groupName }
+        val providerIconUrl = if (isChannel) groupIconUrl.ifBlank { ownerIconUrl } else ownerIconUrl.ifBlank { groupIconUrl }
         val listingThumbnail = item["listingThumbnail"] as? JsonObject
         val thumbnailUrl = listingThumbnail?.textField("middle")?.secureHttpsImage()
             ?: listingThumbnail?.textField("xlarge")?.secureHttpsImage()
@@ -174,12 +209,85 @@ internal fun parseFollowedOnAirLive(root: JsonObject): List<LiveProgram> {
     }.distinctBy { it.id }
 }
 
+internal fun parseCreatorOnAirLive(root: JsonObject, fallbackCreator: Creator): LiveProgram? {
+    val meta = root["meta"] as? JsonObject ?: throw invalidFollowedLiveResponse()
+    val status = meta.longField("status")?.takeIf { it in 100L..599L }?.toInt()
+        ?: throw invalidFollowedLiveResponse()
+    if (status !in 200..299) throw followedLiveError(status)
+    val data = root["data"] as? JsonObject ?: return null
+    val rawList = data["programsList"] ?: return null
+    if (rawList is JsonNull) return null
+    val programs = rawList as? JsonArray ?: throw invalidFollowedLiveResponse()
+    return programs.firstNotNullOfOrNull { element ->
+        val item = element as? JsonObject ?: return@firstNotNullOfOrNull null
+        val id = (item["id"] as? JsonObject)?.textField("value")?.let(::parseLiveProgramId)
+            ?: return@firstNotNullOfOrNull null
+        val program = item["program"] as? JsonObject ?: return@firstNotNullOfOrNull null
+        val schedule = program["schedule"] as? JsonObject ?: return@firstNotNullOfOrNull null
+        val normalizedStatus = schedule.textField("status")?.trim()?.uppercase()
+        if (normalizedStatus != "ON_AIR" && normalizedStatus != "ONAIR") {
+            return@firstNotNullOfOrNull null
+        }
+        val provider = item["programProvider"] as? JsonObject
+        val socialGroup = item["socialGroup"] as? JsonObject
+        val icons = provider?.get("icons") as? JsonObject
+        val isChannel = fallbackCreator.type == CreatorType.Channel ||
+            program.textField("provider")?.equals("CHANNEL", ignoreCase = true) == true
+        val providerName = when {
+            isChannel -> socialGroup?.textField("name")?.trim().orEmpty()
+                .ifBlank { provider?.textField("name")?.trim().orEmpty() }
+                .ifBlank { fallbackCreator.name }
+            else -> provider?.textField("name")?.trim().orEmpty()
+                .ifBlank { fallbackCreator.name }
+        }
+        val providerIconUrl = when {
+            isChannel -> socialGroup?.textField("thumbnail")?.secureHttpsImage()
+                ?: socialGroup?.textField("thumbnailSmall")?.secureHttpsImage()
+                ?: fallbackCreator.iconUrl.secureHttpsImage().orEmpty()
+            else -> icons?.textField("uri150x150")?.secureHttpsImage()
+                ?: icons?.textField("uri50x50")?.secureHttpsImage()
+                ?: fallbackCreator.iconUrl.secureHttpsImage().orEmpty()
+        }
+        val thumbnail = item["thumbnail"] as? JsonObject
+        val listing = thumbnail?.get("listing") as? JsonObject
+        val screenshot = thumbnail?.get("screenshot") as? JsonObject
+        val thumbnailUrl = listing?.textField("middle")?.secureHttpsImage()
+            ?: (listing?.get("xlarge") as? JsonObject)?.textField("value")?.secureHttpsImage()
+            ?: (listing?.get("large") as? JsonObject)?.textField("value")?.secureHttpsImage()
+            ?: (thumbnail?.get("large") as? JsonObject)?.textField("value")?.secureHttpsImage()
+            ?: screenshot?.textField("middle")?.secureHttpsImage()
+            ?: providerIconUrl
+        val creator = Creator(
+            id = fallbackCreator.id,
+            name = providerName,
+            iconUrl = providerIconUrl,
+            type = fallbackCreator.type,
+        ).takeIf(Creator::isValid) ?: fallbackCreator
+        val title = program.textField("title")?.trim()?.takeIf { it.isNotBlank() }
+            ?: providerName.ifBlank { id }
+        val statistics = item["statistics"] as? JsonObject
+        LiveProgram(
+            id = id,
+            title = title,
+            thumbnailUrl = thumbnailUrl,
+            providerName = providerName,
+            providerIconUrl = providerIconUrl,
+            status = "ON_AIR",
+            viewerCount = (statistics?.get("viewers") as? JsonObject)?.longField("value")?.coerceAtLeast(0L),
+            commentCount = (statistics?.get("comments") as? JsonObject)?.longField("value")?.coerceAtLeast(0L),
+            creator = creator,
+        )
+    }
+}
+
 class FollowedLiveController(
     private val scope: CoroutineScope,
     private val source: FollowedLiveSource,
     private val sessionCookie: () -> String?,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
+    private data class RecentlyFollowed(val creator: Creator, val expiresAt: Long)
+
     private val mutableState = MutableStateFlow(FollowedLiveState())
     val state: StateFlow<FollowedLiveState> = mutableState.asStateFlow()
     private var job: Job? = null
@@ -187,6 +295,7 @@ class FollowedLiveController(
     private var accountRevision = 0L
     private var hasSession = false
     private val recentlyUnfollowedUntil = mutableMapOf<String, Long>()
+    private val recentlyFollowed = LinkedHashMap<String, RecentlyFollowed>()
     private val recentlyEndedUntil = mutableMapOf<String, Long>()
 
     fun accountChanged(revision: Long, hasSession: Boolean) {
@@ -196,6 +305,7 @@ class FollowedLiveController(
         if (!changed) return
         cancel()
         recentlyUnfollowedUntil.clear()
+        recentlyFollowed.clear()
         recentlyEndedUntil.clear()
         mutableState.value = FollowedLiveState(
             requiresLogin = !hasSession,
@@ -208,12 +318,19 @@ class FollowedLiveController(
         val key = creator.key
         if (!following) {
             cancel()
+            recentlyFollowed.remove(key)
             recentlyUnfollowedUntil[key] = clock() + UNFOLLOW_GRACE_MS
             mutableState.update { current ->
                 current.copy(programs = current.programs.filterNot { it.creator?.key == key })
             }
         } else {
             recentlyUnfollowedUntil.remove(key)
+            recentlyFollowed.remove(key)
+            recentlyFollowed[key] = RecentlyFollowed(creator, clock() + FOLLOW_SYNC_WINDOW_MS)
+            while (recentlyFollowed.size > MAX_RECENTLY_FOLLOWED_PROBES) {
+                val oldestKey = recentlyFollowed.entries.firstOrNull()?.key ?: break
+                recentlyFollowed.remove(oldestKey)
+            }
         }
     }
 
@@ -239,6 +356,7 @@ class FollowedLiveController(
         }
         val current = generation
         val existing = mutableState.value.takeIf { it.accountRevision == revision }
+        val pendingFollowed = activeRecentlyFollowed()
         mutableState.value = FollowedLiveState(
             programs = filterStaleEntries(existing?.programs.orEmpty()),
             loading = true,
@@ -248,10 +366,32 @@ class FollowedLiveController(
         )
         job = scope.launch {
             try {
-                val programs = filterStaleEntries(source.followedOnAir(cookie))
+                val (serverPrograms, probedPrograms) = coroutineScope {
+                    val serverDeferred = async { source.followedOnAir(cookie) }
+                    val probeDeferreds = pendingFollowed.map { creator ->
+                        async {
+                            try {
+                                source.creatorOnAir(creator)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    }
+                    serverDeferred.await() to probeDeferreds.awaitAll().filterNotNull()
+                }
                 if (generation != current || accountRevision != revision) return@launch
+                val serverCreatorKeys = serverPrograms.mapNotNull { it.creator?.key }.toSet()
+                serverCreatorKeys.forEach { recentlyFollowed.remove(it) }
+                val activeFollowedKeys = activeRecentlyFollowed().mapTo(HashSet()) { it.key }
+                val supplementary = probedPrograms.filter { program ->
+                    val creatorKey = program.creator?.key
+                    creatorKey != null && creatorKey in activeFollowedKeys && creatorKey !in serverCreatorKeys
+                }
+                val merged = filterStaleEntries((supplementary + serverPrograms).distinctBy { it.id })
                 mutableState.value = FollowedLiveState(
-                    programs = programs,
+                    programs = merged,
                     loading = false,
                     loaded = true,
                     requiresLogin = false,
@@ -294,6 +434,12 @@ class FollowedLiveController(
         mutableState.update { it.copy(loading = false) }
     }
 
+    private fun activeRecentlyFollowed(): List<Creator> {
+        val now = clock()
+        recentlyFollowed.entries.removeAll { it.value.expiresAt <= now }
+        return recentlyFollowed.values.map { it.creator }
+    }
+
     private fun filterStaleEntries(programs: List<LiveProgram>): List<LiveProgram> {
         val now = clock()
         recentlyUnfollowedUntil.entries.removeAll { it.value <= now }
@@ -307,7 +453,9 @@ class FollowedLiveController(
 
     private companion object {
         const val UNFOLLOW_GRACE_MS = 15_000L
+        const val FOLLOW_SYNC_WINDOW_MS = 120_000L
         const val ENDED_GRACE_MS = 60_000L
+        const val MAX_RECENTLY_FOLLOWED_PROBES = 5
     }
 }
 

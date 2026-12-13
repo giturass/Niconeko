@@ -111,9 +111,8 @@ internal fun ActivityScreen(model: NicoViewModel, settings: AppSettings, transla
     val followedLive by model.followedLive.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val hasFollowedLive = followedLive.programs.isNotEmpty()
-    LaunchedEffect(lifecycle, account.hasSession, account.revision, hasFollowedLive) {
-        if (!account.hasSession || !hasFollowedLive) return@LaunchedEffect
+    LaunchedEffect(lifecycle, account.hasSession, account.revision) {
+        if (!account.hasSession) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 delay(60_000L)

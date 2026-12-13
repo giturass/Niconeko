@@ -336,10 +336,12 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     private fun onFollowChanged() {
         refreshAccountSocial()
         activityController.reset()
-        followedLiveController.reset()
         if (activePage == AppPage.Activity && account.value.hasSession) {
             activityController.refresh()
+            followedLiveController.accountChanged(account.value.revision, account.value.hasSession)
             followedLiveController.refresh()
+        } else {
+            followedLiveController.cancel()
         }
     }
 
