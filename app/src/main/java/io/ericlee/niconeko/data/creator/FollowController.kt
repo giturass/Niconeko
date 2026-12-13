@@ -23,6 +23,7 @@ data class FollowState(
 class FollowController(
     private val scope: CoroutineScope,
     private val source: FollowSource,
+    private val onFollowUpdated: (Creator, Boolean) -> Unit = { _, _ -> },
     private val onChanged: () -> Unit = {},
 ) {
     private val mutableState = MutableStateFlow(FollowState())
@@ -78,6 +79,7 @@ class FollowController(
                 val confirmed = source.setFollowing(creator, desired)
                 if (operation == generation) {
                     mutableState.value = state.value.copy(following = confirmed)
+                    onFollowUpdated(creator, confirmed)
                     onChanged()
                 }
             } catch (cancelled: CancellationException) { throw cancelled }

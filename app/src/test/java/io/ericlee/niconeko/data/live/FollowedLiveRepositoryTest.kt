@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.live
 
+import io.ericlee.niconeko.data.Creator
+import io.ericlee.niconeko.data.CreatorType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -14,74 +16,188 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FollowedLiveRepositoryTest {
-    @Test fun parsesFollowedOnAirNotifyboxContentAndDeduplicatesPrograms() {
+    @Test fun parsesFollowingProgramsFiltersNonOnAirAndPopulatesCreators() {
         val root = Json.parseToJsonElement(
             """
             {
-              "meta": { "status": 200 },
-              "data": {
-                "notifybox_content": [
+              "onair": {
+                "total": 4,
+                "items": [
                   {
+                    "id": "lv352004157",
                     "title": "雑談配信",
-                    "thumbnail_url": "http://img.nicoprofile.nimg.jp/usericon/100/1001.jpg",
-                    "thumbnail_link_url": "https://live.nicovideo.jp/watch/lv352004157?ref=header_notifybox",
-                    "community_name": "創作者A",
-                    "provider_type": "community",
-                    "elapsed_time": 120,
-                    "supporter_only": false
+                    "userId": "1001",
+                    "userName": "創作者A",
+                    "ownerIconUrl": "http://img.nicoprofile.nimg.jp/usericon/100/1001.jpg",
+                    "listingThumbnail": {
+                      "middle": "https://nicolive.cdn.nimg.jp/live/simg/img/thumb1.jpg"
+                    },
+                    "providerType": "community",
+                    "status": "ON_AIR",
+                    "isMemberOnly": false,
+                    "isPayProgram": false,
+                    "statistics": { "watchCount": 320, "commentCount": 88 }
                   },
                   {
                     "id": "lv352004157",
                     "title": "重複項目",
-                    "thumbnail_url": "https://img.nicoprofile.nimg.jp/usericon/100/1001.jpg",
-                    "thumbnail_link_url": "https://live.nicovideo.jp/watch/lv352004157",
-                    "community_name": "創作者A"
+                    "userId": "1001",
+                    "userName": "創作者A",
+                    "status": "ON_AIR"
                   },
                   {
                     "id": "lv352004200",
                     "title": "限定生放送",
-                    "thumbnail_url": "https://img.nicoprofile.nimg.jp/usericon/200/2002.jpg",
-                    "thumbnail_link_url": "/watch/lv352004200",
-                    "community_name": "公式チャンネル",
-                    "provider_type": "channel",
-                    "supporter_only": true
+                    "providerType": "channel",
+                    "status": "ON_AIR",
+                    "isMemberOnly": true,
+                    "isPayProgram": true,
+                    "socialGroup": {
+                      "id": "ch2648319",
+                      "name": "公式チャンネル",
+                      "thumbnailUrl": "https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/ch2648319.jpg"
+                    },
+                    "statistics": { "watchCount": 1200, "commentCount": 540 }
                   },
                   {
-                    "title": "不正なリンク",
-                    "thumbnail_link_url": "https://evil.example/watch/lv99999"
+                    "id": "lv352004300",
+                    "title": "終了した放送",
+                    "userId": "3003",
+                    "userName": "終了済み配信者",
+                    "status": "ENDED"
+                  },
+                  {
+                    "id": "lv352004400",
+                    "title": "放送予定",
+                    "userId": "4004",
+                    "userName": "予約枠",
+                    "status": "BEFORE_RELEASE"
+                  },
+                  {
+                    "id": "invalid_id",
+                    "title": "不正なID",
+                    "status": "ON_AIR"
                   }
                 ]
-              }
+              },
+              "comingsoon": { "total": 0, "items": [] },
+              "past": { "total": 0, "items": [] }
             }
             """.trimIndent(),
         ).jsonObject
 
         val programs = parseFollowedOnAirLive(root)
         assertEquals(2, programs.size)
-        assertEquals("lv352004157", programs[0].id)
-        assertEquals("創作者A", programs[0].providerName)
-        assertEquals("雑談配信", programs[0].title)
-        assertEquals("https://img.nicoprofile.nimg.jp/usericon/100/1001.jpg", programs[0].providerIconUrl)
-        assertTrue(programs[0].isOnAir)
-        assertFalse(programs[0].isMemberOnly)
 
-        assertEquals("lv352004200", programs[1].id)
-        assertEquals("公式チャンネル", programs[1].providerName)
-        assertTrue(programs[1].isMemberOnly)
+        val userProgram = programs[0]
+        assertEquals("lv352004157", userProgram.id)
+        assertEquals("創作者A", userProgram.providerName)
+        assertEquals("雑談配信", userProgram.title)
+        assertEquals("https://img.nicoprofile.nimg.jp/usericon/100/1001.jpg", userProgram.providerIconUrl)
+        assertEquals("https://nicolive.cdn.nimg.jp/live/simg/img/thumb1.jpg", userProgram.thumbnailUrl)
+        assertEquals(Creator("1001", "創作者A", "https://img.nicoprofile.nimg.jp/usericon/100/1001.jpg", CreatorType.User), userProgram.creator)
+        assertEquals(320L, userProgram.viewerCount)
+        assertEquals(88L, userProgram.commentCount)
+        assertTrue(userProgram.isOnAir)
+        assertFalse(userProgram.isMemberOnly)
+        assertFalse(userProgram.isPaid)
+
+        val channelProgram = programs[1]
+        assertEquals("lv352004200", channelProgram.id)
+        assertEquals("公式チャンネル", channelProgram.providerName)
+        assertEquals(
+            Creator("2648319", "公式チャンネル", "https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/ch2648319.jpg", CreatorType.Channel),
+            channelProgram.creator,
+        )
+        assertTrue(channelProgram.isMemberOnly)
+        assertTrue(channelProgram.isPaid)
     }
 
-    @Test fun handlesEmptyOrNullNotifyboxContent() {
-        val emptyRoot = Json.parseToJsonElement("""{"meta":{"status":200},"data":{"notifybox_content":[]}}""").jsonObject
-        val nullRoot = Json.parseToJsonElement("""{"meta":{"status":200},"data":{"notifybox_content":null}}""").jsonObject
+    @Test fun handlesEmptyOrNullOnAirItems() {
+        val emptyRoot = Json.parseToJsonElement("""{"onair":{"total":0,"items":[]}}""").jsonObject
+        val nullRoot = Json.parseToJsonElement("""{"onair":{"total":0,"items":null}}""").jsonObject
         assertTrue(parseFollowedOnAirLive(emptyRoot).isEmpty())
         assertTrue(parseFollowedOnAirLive(nullRoot).isEmpty())
     }
 
-    @Test fun unauthorizedMetaStatusMarksRequiresLogin() {
-        val root = Json.parseToJsonElement("""{"meta":{"status":401}}""").jsonObject
-        val error = runCatching { parseFollowedOnAirLive(root) }.exceptionOrNull()
-        assertTrue(error is LiveDiscoveryException)
-        assertTrue((error as LiveDiscoveryException).requiresLogin)
+    @Test fun unauthorizedReasonOrMetaMarksRequiresLogin() {
+        val reasonRoot = Json.parseToJsonElement("""{"reason":"Unauthorized"}""").jsonObject
+        val reasonError = runCatching { parseFollowedOnAirLive(reasonRoot) }.exceptionOrNull()
+        assertTrue(reasonError is LiveDiscoveryException)
+        assertTrue((reasonError as LiveDiscoveryException).requiresLogin)
+
+        val metaRoot = Json.parseToJsonElement("""{"meta":{"status":401}}""").jsonObject
+        val metaError = runCatching { parseFollowedOnAirLive(metaRoot) }.exceptionOrNull()
+        assertTrue(metaError is LiveDiscoveryException)
+        assertTrue((metaError as LiveDiscoveryException).requiresLogin)
+    }
+
+    @Test fun unfollowingRemovesCreatorImmediatelyAndSuppressesStaleResponseUntilRefollowOrExpiry() = runTest {
+        var now = 1_000L
+        val creatorA = Creator(id = "1001", name = "UP A", type = CreatorType.User)
+        val creatorB = Creator(id = "2002", name = "UP B", type = CreatorType.User)
+        val programA = LiveProgram(id = "lv1001", title = "Live A", providerName = "UP A", status = "ON_AIR", creator = creatorA)
+        val programB = LiveProgram(id = "lv2002", title = "Live B", providerName = "UP B", status = "ON_AIR", creator = creatorB)
+        val source = object : FollowedLiveSource {
+            override suspend fun followedOnAir(sessionCookie: String): List<LiveProgram> = listOf(programA, programB)
+        }
+        val controller = FollowedLiveController(this, source, { "user_session_1_aaa" }, clock = { now })
+        controller.accountChanged(revision = 1, hasSession = true)
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv1001", "lv2002"), controller.state.value.programs.map { it.id })
+
+        // Unfollowing immediately removes creator A from the top strip.
+        controller.onFollowChanged(creatorA, following = false)
+        assertEquals(listOf("lv2002"), controller.state.value.programs.map { it.id })
+
+        // Even if backend returns stale cached data during the grace window, creator A stays hidden.
+        controller.reset()
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv2002"), controller.state.value.programs.map { it.id })
+
+        // Re-following clears suppression immediately.
+        controller.onFollowChanged(creatorA, following = true)
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv1001", "lv2002"), controller.state.value.programs.map { it.id })
+
+        // After unfollowing and advancing past the grace window, fresh backend truth applies again.
+        controller.onFollowChanged(creatorA, following = false)
+        assertEquals(listOf("lv2002"), controller.state.value.programs.map { it.id })
+        now += 20_000L
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv1001", "lv2002"), controller.state.value.programs.map { it.id })
+    }
+
+    @Test fun endedProgramIsRemovedImmediatelyAndSuppressedDuringGraceWindow() = runTest {
+        var now = 5_000L
+        val programA = LiveProgram(id = "lv3001", title = "Ending Soon", providerName = "UP A", status = "ON_AIR")
+        val programB = LiveProgram(id = "lv3002", title = "Still Live", providerName = "UP B", status = "ON_AIR")
+        val source = object : FollowedLiveSource {
+            override suspend fun followedOnAir(sessionCookie: String): List<LiveProgram> = listOf(programA, programB)
+        }
+        val controller = FollowedLiveController(this, source, { "user_session_1_aaa" }, clock = { now })
+        controller.accountChanged(revision = 1, hasSession = true)
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv3001", "lv3002"), controller.state.value.programs.map { it.id })
+
+        controller.onProgramEnded("lv3001")
+        assertEquals(listOf("lv3002"), controller.state.value.programs.map { it.id })
+
+        // Stale server response within the grace window does not bring the ended broadcast back.
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv3002"), controller.state.value.programs.map { it.id })
+
+        // Switching accounts clears suppression.
+        controller.accountChanged(revision = 2, hasSession = true)
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("lv3001", "lv3002"), controller.state.value.programs.map { it.id })
     }
 
     @Test fun controllerIsolatesAccountsAndIgnoresLateCompletions() = runTest {
@@ -92,7 +208,7 @@ class FollowedLiveRepositoryTest {
                 if (sessionCookie == "user_session_1_aaa") firstBatch.await()
                 else listOf(LiveProgram(id = "lv200", title = "Account2", providerName = "UP2", status = "ON_AIR"))
         }
-        val controller = FollowedLiveController(this, source) { cookie }
+        val controller = FollowedLiveController(this, source, { cookie }, clock = { 0L })
         controller.accountChanged(revision = 1, hasSession = true)
         controller.refresh()
         runCurrent()
@@ -121,7 +237,7 @@ class FollowedLiveRepositoryTest {
                 return listOf(LiveProgram(id = "lv101", title = "Live", providerName = "UP", status = "ON_AIR"))
             }
         }
-        val controller = FollowedLiveController(this, source) { "user_session_1_aaa" }
+        val controller = FollowedLiveController(this, source, { "user_session_1_aaa" }, clock = { 0L })
         controller.accountChanged(revision = 1, hasSession = true)
         controller.refresh()
         advanceUntilIdle()

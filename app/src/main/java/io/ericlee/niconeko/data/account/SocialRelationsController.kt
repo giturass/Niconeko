@@ -1,5 +1,6 @@
 package io.ericlee.niconeko.data.account
 
+import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
 import io.ericlee.niconeko.data.creator.FollowException
 import io.ericlee.niconeko.data.creator.FollowSource
@@ -38,6 +39,7 @@ class SocialRelationsController(
     private val scope: CoroutineScope,
     private val source: SocialRelationsSource,
     private val followSource: FollowSource,
+    private val onFollowUpdated: (Creator, Boolean) -> Unit = { _, _ -> },
     private val onChanged: () -> Unit = {},
 ) {
     private val mutableState = MutableStateFlow(SocialRelationsState())
@@ -231,6 +233,7 @@ class SocialRelationsController(
                 val confirmed = followSource.setFollowing(item.creator, desired)
                 if (accGen != accountGeneration) return@launch
                 applyFollowChange(item, confirmed)
+                onFollowUpdated(item.creator, confirmed)
                 onChanged()
             } catch (cancelled: CancellationException) {
                 throw cancelled

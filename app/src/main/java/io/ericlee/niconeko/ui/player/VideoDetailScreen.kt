@@ -90,6 +90,7 @@ fun VideoDetailScreen(
     onToggleLike: () -> Unit = {},
     onRefreshActions: () -> Unit = {},
     onLiveMetadata: (Video) -> Unit = {},
+    onLiveEnded: () -> Unit = {},
     onOpenVideo: (Video) -> Unit = {},
     onOpenDeepLink: (DeepLinkTarget) -> Unit = {},
 ) {
@@ -206,6 +207,7 @@ fun VideoDetailScreen(
                             liveInfo = updated
                             onLiveMetadata(updated)
                         },
+                        onLiveEnded = onLiveEnded,
                         retainExistingSession = retainExistingSession,
                         videoTitle = displayedTitle,
                         danmaku = effectiveDanmaku,

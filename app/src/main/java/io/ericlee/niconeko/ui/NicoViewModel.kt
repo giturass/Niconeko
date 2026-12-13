@@ -92,12 +92,17 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     private val activityController = ActivityController(viewModelScope, community)
     private val followedLiveController = FollowedLiveController(viewModelScope, FollowedLiveRepository(), accountRepository::sessionCookie)
     private val followRepository = FollowRepository(accountRepository::sessionCookie)
-    private val followController = FollowController(viewModelScope,
-        followRepository, onChanged = ::onFollowChanged)
+    private val followController = FollowController(
+        scope = viewModelScope,
+        source = followRepository,
+        onFollowUpdated = ::onCreatorFollowUpdated,
+        onChanged = ::onFollowChanged,
+    )
     private val socialRelationsController = SocialRelationsController(
         scope = viewModelScope,
         source = SocialRelationsRepository(accountRepository::sessionCookie),
         followSource = followRepository,
+        onFollowUpdated = ::onCreatorFollowUpdated,
         onChanged = ::onFollowChanged,
     )
     private var selectedCreator: Creator? = null
@@ -307,6 +312,26 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         } else refreshAccount()
     }
     fun loadMoreActivities() = activityController.loadMore()
+    fun resumeFollowedLive() {
+        val currentAccount = account.value
+        if (activePage == AppPage.Activity && currentAccount.hasSession) {
+            followedLiveController.accountChanged(currentAccount.revision, currentAccount.hasSession)
+            followedLiveController.refresh()
+        }
+    }
+    fun cancelFollowedLive() = followedLiveController.cancel()
+    fun onLiveProgramEnded(programId: String) {
+        followedLiveController.onProgramEnded(programId)
+        val currentAccount = account.value
+        if (activePage == AppPage.Activity && currentAccount.hasSession) {
+            followedLiveController.accountChanged(currentAccount.revision, currentAccount.hasSession)
+            followedLiveController.refresh()
+        }
+    }
+
+    private fun onCreatorFollowUpdated(creator: Creator, following: Boolean) {
+        followedLiveController.onFollowChanged(creator, following)
+    }
 
     private fun onFollowChanged() {
         refreshAccountSocial()

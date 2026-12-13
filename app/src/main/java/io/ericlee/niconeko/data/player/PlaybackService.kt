@@ -205,7 +205,7 @@ class PlaybackService : MediaSessionService() {
 }
 
 internal data class PlaybackLoadState(val source: PlaybackSource? = null, val error: String? = null,
-    val reconnecting: Boolean = false)
+    val reconnecting: Boolean = false, val ended: Boolean = false)
 internal data class PlaybackSleepTimer(val minutes: Int = 0, val deadline: Long = 0)
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -251,9 +251,9 @@ internal class PlaybackSession(
                 if (connecting) {
                     onAuthorizationStarted()
                     if (attemptedLiveSeat) retireLiveSeat()
-                    mutableLoadState.value = mutableLoadState.value.copy(error = null, reconnecting = true)
+                    mutableLoadState.value = mutableLoadState.value.copy(error = null, reconnecting = true, ended = false)
                 } else {
-                    mutableLoadState.value = mutableLoadState.value.copy(reconnecting = false)
+                    mutableLoadState.value = mutableLoadState.value.copy(reconnecting = false, ended = false)
                     onAuthorizationFinished(true)
                 }
             }
@@ -264,7 +264,8 @@ internal class PlaybackSession(
                 player.pause()
                 mutableLoadState.value = mutableLoadState.value.copy(
                     error = if (exhausted) "自动恢复未成功。${failure.message}" else failure.message,
-                    reconnecting = false)
+                    reconnecting = false,
+                    ended = failure.ended)
                 onAuthorizationFinished(false)
             }
         }) else null

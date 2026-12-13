@@ -391,6 +391,7 @@ fun NicoApp(
     val activeActionsVideo by rememberUpdatedState(video?.takeIf { !it.isLive && !minimized && !inPictureInPicture })
     val showingLiveFeed by rememberUpdatedState(destination == Destination.Home && homeLive && !searching && profile == null && (video == null || minimized))
     val showingHomeFeed by rememberUpdatedState(destination == Destination.Home && !homeLive && !searching && profile == null && (video == null || minimized))
+    val showingActivity by rememberUpdatedState(destination == Destination.Activity && !searching && profile == null && (video == null || minimized))
     val resumedHistory by rememberUpdatedState(showingHistory)
     val resumedSocialRelations by rememberUpdatedState(showingSocialRelations)
     val resumedLibraryKind by rememberUpdatedState(activeLibraryKind)
@@ -402,7 +403,7 @@ fun NicoApp(
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     model.cancelVideoActions(); model.cancelRemoteLibrary(); model.cancelLive()
-                    model.cancelHome(); model.cancelWatchHistory()
+                    model.cancelHome(); model.cancelFollowedLive(); model.cancelWatchHistory()
                     model.cancelAccountSocial()
                     model.cancelSocialRelations()
                     model.setNotificationsForeground(false)
@@ -414,6 +415,7 @@ fun NicoApp(
                     if (resumedLibraryKind != null) model.refreshRemoteLibrary()
                     if (showingLiveFeed) model.resumeLive()
                     if (showingHomeFeed) model.resumeHome()
+                    if (showingActivity) model.resumeFollowedLive()
                     if (resumedHistory) model.selectWatchHistory(true)
                     if (resumedSocialRelations) model.selectSocialRelations(true)
                     if (showingMyAccount || accountSheetVisible) model.refreshAccountSocial()
@@ -433,7 +435,7 @@ fun NicoApp(
     }
     DisposableEffect(model) { onDispose {
         model.clearCreator(); model.selectVideoActions(null); model.selectRemoteLibrary(null); model.cancelLive()
-        model.cancelHome(); model.cancelWatchHistory()
+        model.cancelHome(); model.cancelFollowedLive(); model.cancelWatchHistory()
         model.cancelAccountSocial()
         model.cancelSocialRelations()
         model.selectNotifications(false)
@@ -825,6 +827,9 @@ fun NicoApp(
                             if (current != null && current.id == updated.id && current.isLive) {
                                 selectedVideo = Json.encodeToString(updated)
                             }
+                        },
+                        onLiveEnded = {
+                            if (video.isLive) model.onLiveProgramEnded(video.id)
                         },
                         onTagClick = { tag ->
                             selectedProfile = null

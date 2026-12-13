@@ -75,6 +75,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
     sessionCookie: String? = null,
     onLogin: () -> Unit = {},
     onLiveMetadata: (String, String, String, Creator?) -> Unit = { _, _, _, _ -> },
+    onLiveEnded: () -> Unit = {},
     videoTitle: String = "",
     onBack: () -> Unit = {},
     fullscreen: Boolean, onToggleFullscreen: () -> Unit, onExitFullscreen: () -> Unit,
@@ -177,7 +178,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
         NativePlayerContent(videoId, onRetry, modifier, videoTitle,
             onBack, fullscreen, onToggleFullscreen, onExitFullscreen,
             onPortraitVideoChanged, danmaku, onDanmakuChange,
-            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, commentNicoruRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, commentBridge, challengeController, translationModel)
+            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, commentNicoruRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, onLiveEnded, commentBridge, challengeController, translationModel)
     }
 }
 
@@ -197,6 +198,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     authenticated: Boolean,
     onLogin: () -> Unit,
     onLiveMetadata: (String, String, String, Creator?) -> Unit,
+    onLiveEnded: () -> Unit,
     commentBridge: PlayerCommentBridge,
     challengeController: CommentChallengeController,
     translationModel: TranslationViewModel?) {
@@ -270,9 +272,13 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     val displayedComments = if (isLive) liveComments.comments else comments
     val displayedCommentError = if (isLive) liveComments.error else commentError
     val metadataCallback by rememberUpdatedState(onLiveMetadata)
+    val endedCallback by rememberUpdatedState(onLiveEnded)
     LaunchedEffect(source) {
         if (isLive && source != null) metadataCallback(source.title.orEmpty(), source.description.orEmpty(),
             source.providerName.orEmpty(), source.creator)
+    }
+    LaunchedEffect(isLive, loadState.ended) {
+        if (isLive && loadState.ended) endedCallback()
     }
 
     fun liveMediaPosition(): Long {

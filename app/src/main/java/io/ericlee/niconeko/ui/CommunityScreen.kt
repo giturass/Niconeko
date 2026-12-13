@@ -22,7 +22,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.Creator
@@ -31,6 +34,7 @@ import io.ericlee.niconeko.data.community.*
 import io.ericlee.niconeko.data.live.LiveProgram
 import io.ericlee.niconeko.ui.components.*
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
@@ -106,6 +110,17 @@ internal fun ActivityScreen(model: NicoViewModel, settings: AppSettings, transla
     val state by model.activities.collectAsStateWithLifecycle()
     val followedLive by model.followedLive.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val hasFollowedLive = followedLive.programs.isNotEmpty()
+    LaunchedEffect(lifecycle, account.hasSession, account.revision, hasFollowedLive) {
+        if (!account.hasSession || !hasFollowedLive) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(60_000L)
+                model.resumeFollowedLive()
+            }
+        }
+    }
     val savedIds = remember(favorites) { favorites.map { it.id }.toSet() }
     val queuedIds = remember(watchLater) { watchLater.map { it.id }.toSet() }
     val grid = rememberLazyGridState()
