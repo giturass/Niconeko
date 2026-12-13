@@ -769,6 +769,7 @@ fun NicoApp(
                                         destination == Destination.Ranking -> RankingScreen(model, settings, translationModel, favorites, watchLater, openVideo,
                                             onSearch = { searching = true })
                                         destination == Destination.Activity -> ActivityScreen(model, settings, translationModel, favorites, watchLater, openVideo,
+                                            onOpenLive = openLive,
                                             onLogin = openAccountLogin, onSearch = { searching = true }, onOpenCreator = openCreator)
 
                                     }

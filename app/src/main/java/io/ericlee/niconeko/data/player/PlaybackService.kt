@@ -27,6 +27,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -241,6 +243,7 @@ internal class PlaybackSession(
     private val mutableLiveComments = MutableStateFlow(LiveCommentsState(loading = isLive))
     val liveComments = mutableLiveComments.asStateFlow()
     private var installedLiveUrl: String? = null
+    private val liveResyncGuard = LiveEdgeResyncGuard(SystemClock::elapsedRealtime)
     private val liveRecovery = if (isLive) LivePlaybackRecovery(scope, SystemClock::elapsedRealtime,
         connect = ::connectLive,
         onConnecting = { connecting ->
@@ -267,18 +270,33 @@ internal class PlaybackSession(
         }) else null
     private val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            if (isLive) 6_000 else 15_000,
-            if (isLive) 20_000 else 50_000,
-            if (isLive) 1_200 else 1_000,
-            if (isLive) 2_500 else 2_000,
+            if (isLive) LivePlaybackConfig.MIN_BUFFER_MS else 15_000,
+            if (isLive) LivePlaybackConfig.MAX_BUFFER_MS else 50_000,
+            if (isLive) LivePlaybackConfig.BUFFER_FOR_PLAYBACK_MS else 1_000,
+            if (isLive) LivePlaybackConfig.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS else 2_000,
         )
         .setBackBuffer(if (isLive) 0 else 15_000, !isLive)
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
+    private val trackSelector = if (isLive) {
+        DefaultTrackSelector(
+            context.applicationContext,
+            AdaptiveTrackSelection.Factory(
+                LivePlaybackConfig.ABR_MIN_DURATION_FOR_QUALITY_INCREASE_MS,
+                LivePlaybackConfig.ABR_MAX_DURATION_FOR_QUALITY_DECREASE_MS,
+                LivePlaybackConfig.ABR_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
+                LivePlaybackConfig.ABR_BANDWIDTH_FRACTION,
+            ),
+        )
+    } else {
+        DefaultTrackSelector(context.applicationContext)
+    }
     private val renderersFactory = DefaultRenderersFactory(context.applicationContext)
         .setEnableDecoderFallback(true)
     val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext, renderersFactory)
         .setLoadControl(loadControl)
+        .setTrackSelector(trackSelector)
+        .apply { if (isLive) setLivePlaybackSpeedControl(LivePlaybackConfig.livePlaybackSpeedControl()) }
         .setMediaSourceFactory(
             HlsMediaSource.Factory(mediaDataSourceFactory(repository.client))
                 .setAllowChunklessPreparation(true),
@@ -302,6 +320,12 @@ internal class PlaybackSession(
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     if (closed) return
+                    if (isLive && error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                        !mutableLoadState.value.reconnecting && liveResyncGuard.tryConsume()) {
+                        seekToDefaultPosition()
+                        prepare()
+                        return
+                    }
                     val failure = liveMediaFailure(error)
                     if (isLive) {
                         if (!mutableLoadState.value.reconnecting) liveRecovery?.recover(failure)
@@ -454,8 +478,7 @@ internal class PlaybackSession(
             .setMimeType(MimeTypes.APPLICATION_M3U8)
             .setMediaMetadata(metadata)
             .apply {
-                if (isLive) setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
-                    .setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
+                if (isLive) setLiveConfiguration(LivePlaybackConfig.mediaLiveConfiguration())
             }.build()
     }
 
@@ -464,9 +487,11 @@ internal class PlaybackSession(
         mutableLoadState.value = mutableLoadState.value.copy(source = playbackSource, error = null)
         if (source.url == installedLiveUrl) return
         installedLiveUrl = source.url
+        liveResyncGuard.reset()
         // A fresh source factory owns the current seat's client and its shared HLS cookie jar.
         val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(live.client))
             .setAllowChunklessPreparation(true)
+            .setLoadErrorHandlingPolicy(LiveLoadErrorHandlingPolicy())
             .setPlaylistParserFactory(LiveHlsPlaylistParserFactory())
             .createMediaSource(mediaItem(playbackSource))
         player.setMediaSource(mediaSource)
@@ -475,10 +500,26 @@ internal class PlaybackSession(
     }
 
     /** Shares the session's temporary HLS CookieJar/pool while letting large segments finish past 30s. */
-    private fun mediaDataSourceFactory(client: OkHttpClient): OkHttpDataSource.Factory =
-        OkHttpDataSource.Factory(client.newBuilder().callTimeout(0, TimeUnit.SECONDS).build())
+    private fun mediaDataSourceFactory(client: OkHttpClient): OkHttpDataSource.Factory {
+        val hlsClient = client.newBuilder()
+            .callTimeout(0, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .apply {
+                if (isLive) {
+                    connectTimeout(LivePlaybackConfig.CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    readTimeout(LivePlaybackConfig.READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                }
+            }
+            .build()
+        val requestHeaders = if (isLive) {
+            mapOf("Origin" to "https://live.nicovideo.jp", "Referer" to "https://live.nicovideo.jp/")
+        } else {
+            mapOf("Referer" to "https://www.nicovideo.jp/")
+        }
+        return OkHttpDataSource.Factory(hlsClient)
             .setUserAgent(GuestPlaybackRepository.USER_AGENT)
-            .setDefaultRequestProperties(mapOf("Referer" to "https://www.nicovideo.jp/"))
+            .setDefaultRequestProperties(requestHeaders)
+    }
 
     private fun retireLiveSeat() {
         liveStateJob?.cancel()
@@ -487,6 +528,7 @@ internal class PlaybackSession(
         liveCommentsJob = null
         mutableLiveComments.value = mutableLiveComments.value.copy(loading = true, connected = false)
         installedLiveUrl = null
+        liveResyncGuard.reset()
         player.stop()
         liveRepository?.close()
         liveRepository = null

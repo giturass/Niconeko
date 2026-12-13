@@ -62,11 +62,13 @@ internal fun AccountAvatar(avatarUrl: String?, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun PageHeader(title: String, subtitle: String, onSearch: (() -> Unit)? = null) {
+internal fun PageHeader(title: String, subtitle: String = "", onSearch: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (onSearch != null) {
             IconButton(onClick = onSearch) { NicoIcon(NicoSymbol.Search, "搜索") }

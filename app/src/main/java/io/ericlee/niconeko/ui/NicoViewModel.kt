@@ -34,6 +34,9 @@ import io.ericlee.niconeko.data.account.AccountCookieJar
 import io.ericlee.niconeko.data.actions.VideoActionController
 import io.ericlee.niconeko.data.actions.VideoActionRepository
 import io.ericlee.niconeko.data.actions.RemoteLibraryController
+import io.ericlee.niconeko.data.live.FollowedLiveController
+import io.ericlee.niconeko.data.live.FollowedLiveRepository
+import io.ericlee.niconeko.data.live.FollowedLiveState
 import io.ericlee.niconeko.data.live.LiveDiscoveryRepository
 import io.ericlee.niconeko.data.live.LiveFeedController
 import io.ericlee.niconeko.data.recommendations.RecommendationsController
@@ -87,6 +90,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         .retryOnConnectionFailure(false).build())
     private val rankingController = RankingController(viewModelScope, community)
     private val activityController = ActivityController(viewModelScope, community)
+    private val followedLiveController = FollowedLiveController(viewModelScope, FollowedLiveRepository(), accountRepository::sessionCookie)
     private val followRepository = FollowRepository(accountRepository::sessionCookie)
     private val followController = FollowController(viewModelScope,
         followRepository, onChanged = ::onFollowChanged)
@@ -125,6 +129,10 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SocialRelationsState())
     val ranking = rankingController.state
     val activities = activityController.state
+    val followedLive = combine(account, followedLiveController.state) { account, live ->
+        if (account.revision == live.accountRevision) live
+        else FollowedLiveState(requiresLogin = !account.hasSession, accountRevision = account.revision)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, FollowedLiveState())
 
     val feed = combine(account, recommendationsController.state) { account, recommendations ->
         if (account.revision == recommendations.accountRevision) recommendations.feed else FeedState(loading = true)
@@ -164,8 +172,12 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
                     recommendationsController.activate()
                 }
                 activityController.reset()
+                followedLiveController.accountChanged(snapshot.revision, snapshot.hasSession)
                 followController.select(selectedCreator, snapshot.revision, snapshot.hasSession)
-                if (activePage == AppPage.Activity && snapshot.hasSession) activityController.refresh()
+                if (activePage == AppPage.Activity && snapshot.hasSession) {
+                    activityController.refresh()
+                    followedLiveController.refresh()
+                }
             }
         }
     }
@@ -259,7 +271,10 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         if (page != AppPage.Home) recommendationsController.cancel()
         if (page != AppPage.Search) searchController.cancel()
         if (page != AppPage.Ranking) rankingController.cancel()
-        if (page != AppPage.Activity) activityController.cancel()
+        if (page != AppPage.Activity) {
+            activityController.cancel()
+            followedLiveController.cancel()
+        }
         if (page != AppPage.Live) liveController.cancel()
         when (page) {
             AppPage.Home -> {
@@ -268,7 +283,11 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
                 recommendationsController.activate()
             }
             AppPage.Ranking -> if (ranking.value.videos.isEmpty() && !ranking.value.loading) rankingController.refresh()
-            AppPage.Activity -> if (account.value.hasSession && activities.value.activities.isEmpty() && !activities.value.loading) activityController.refresh()
+            AppPage.Activity -> if (currentAccount.hasSession) {
+                if (activities.value.activities.isEmpty() && !activities.value.loading) activityController.refresh()
+                followedLiveController.accountChanged(currentAccount.revision, currentAccount.hasSession)
+                followedLiveController.refresh()
+            }
             AppPage.Search -> if (searchRequested && searchFeed.value.videos.isEmpty() && !searchFeed.value.loading) searchController.refresh()
             AppPage.Live -> resumeLive()
             AppPage.My -> refreshAccountSocial()
@@ -280,14 +299,23 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshRanking() = rankingController.refresh()
     fun loadMoreRanking() = rankingController.loadMore()
     fun refreshActivities() {
-        if (account.value.hasSession) activityController.refresh() else refreshAccount()
+        val currentAccount = account.value
+        if (currentAccount.hasSession) {
+            activityController.refresh()
+            followedLiveController.accountChanged(currentAccount.revision, currentAccount.hasSession)
+            followedLiveController.refresh()
+        } else refreshAccount()
     }
     fun loadMoreActivities() = activityController.loadMore()
 
     private fun onFollowChanged() {
         refreshAccountSocial()
         activityController.reset()
-        if (activePage == AppPage.Activity && account.value.hasSession) activityController.refresh()
+        followedLiveController.reset()
+        if (activePage == AppPage.Activity && account.value.hasSession) {
+            activityController.refresh()
+            followedLiveController.refresh()
+        }
     }
 
     fun selectCreator(creator: Creator?) {
