@@ -19,6 +19,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -86,6 +88,7 @@ internal fun PlayerSurface(
     onToggleDanmaku: () -> Unit,
     onBack: () -> Unit,
     onPictureInPicture: (() -> Unit)?,
+    onShare: (() -> Unit)? = null,
     onOpenSpeed: () -> Unit,
     onVideoBounds: (Rect) -> Unit,
     modifier: Modifier = Modifier,
@@ -385,6 +388,9 @@ internal fun PlayerSurface(
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
                 else Spacer(Modifier.weight(1f))
                 onPictureInPicture?.let { PlayerAction(PlayerGlyph.PictureInPicture, "画中画", it, enabled = barsVisible) }
+                if (isLive && onShare != null) IconButton(onShare, Modifier.size(44.dp), enabled = barsVisible) {
+                    Icon(Icons.Default.Share, "分享", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
                 if (!isLive) TextButton(onClick = onOpenSpeed, enabled = barsVisible, contentPadding = PaddingValues(horizontal = 4.dp),
                     modifier = Modifier.widthIn(min = 48.dp)) {
                     Text("${speedLabel(speed)}X", color = Color.White, style = MaterialTheme.typography.labelMedium)

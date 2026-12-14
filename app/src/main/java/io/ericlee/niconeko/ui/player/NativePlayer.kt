@@ -78,6 +78,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
     onLiveEnded: () -> Unit = {},
     videoTitle: String = "",
     onBack: () -> Unit = {},
+    onShare: (() -> Unit)? = null,
     fullscreen: Boolean, onToggleFullscreen: () -> Unit, onExitFullscreen: () -> Unit,
     onPortraitVideoChanged: (Boolean) -> Unit,
     danmaku: DanmakuSettings, onDanmakuChange: (DanmakuSettings) -> Unit,
@@ -176,7 +177,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
     LaunchedEffect(currentSession, videoTitle) { currentSession.updateTitle(videoTitle) }
     key(currentSession) {
         NativePlayerContent(videoId, onRetry, modifier, videoTitle,
-            onBack, fullscreen, onToggleFullscreen, onExitFullscreen,
+            onBack, onShare, fullscreen, onToggleFullscreen, onExitFullscreen,
             onPortraitVideoChanged, danmaku, onDanmakuChange,
             minimized, onExpand, onCloseMini, currentSession, commentPostRepository, commentNicoruRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, onLiveEnded, commentBridge, challengeController, translationModel)
     }
@@ -188,6 +189,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
 private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: Modifier = Modifier,
     videoTitle: String = "",
     onBack: () -> Unit = {},
+    onShare: (() -> Unit)? = null,
     fullscreen: Boolean, onToggleFullscreen: () -> Unit, onExitFullscreen: () -> Unit,
     onPortraitVideoChanged: (Boolean) -> Unit,
     danmaku: DanmakuSettings, onDanmakuChange: (DanmakuSettings) -> Unit,
@@ -680,6 +682,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         onToggleDanmaku = { onDanmakuChange(danmaku.copy(enabled = !danmaku.enabled)) },
         onBack = onBack,
         onPictureInPicture = if (supportsPictureInPicture) ({ enterPictureInPicture() }) else null,
+        onShare = if (isLive) onShare else null,
         onVideoBounds = { if (!fullscreen) videoBounds = it }, modifier = modifier,
         minimized = minimized, onExpand = onExpand, onCloseMini = onCloseMini,
         isLive = isLive,
@@ -895,7 +898,6 @@ private fun PlayerSettingRow(index: Int, count: Int, title: String, value: Strin
             }
             Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             Text(value, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

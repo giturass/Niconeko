@@ -93,7 +93,7 @@ import kotlinx.serialization.json.Json
 private val SaveableJson = Json { ignoreUnknownKeys = true }
 
 private enum class Destination(val label: String, val symbol: NicoSymbol) {
-    Home("首页", NicoSymbol.Home), Ranking("排行榜", NicoSymbol.Ranking),
+    Home("首页", NicoSymbol.Home), Ranking("榜单", NicoSymbol.Ranking),
     Activity("动态", NicoSymbol.Activity), My("我的", NicoSymbol.Person),
 }
 

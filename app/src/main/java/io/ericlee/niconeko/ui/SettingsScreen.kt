@@ -114,11 +114,8 @@ internal fun SettingsScreen(
                 SegmentedCardItem(0, 2) {
                     SettingsRow(NicoSymbol.Tune, "主题", "选择应用的明暗风格",
                         Modifier.clickable { showThemePicker = true }) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(settings.themeMode.label, style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        Text(settings.themeMode.label, style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 SegmentedCardItem(1, 2) {
@@ -160,16 +157,13 @@ internal fun SettingsScreen(
                 }
                 SegmentedCardItem(3, 5) {
                     SettingsRow(NicoSymbol.Link, "自定义翻译 API", settings.translationApi.summaryText(),
-                        Modifier.clickable { showTranslationApiDialog = true }) {
-                        NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                        Modifier.clickable { showTranslationApiDialog = true })
                 }
                 SegmentedCardItem(4, 5) {
                     SettingsRow(NicoSymbol.Refresh, if (clearingTranslations) "正在清除缓存…" else "清除翻译缓存",
                         if (clearingTranslations) "请稍候" else "删除本机保存的译文",
                         Modifier.clickable(enabled = !clearingTranslations, onClick = onClearTranslations)) {
                         if (clearingTranslations) NicoLoadingIndicator(size = 22.dp)
-                        else NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -370,7 +364,7 @@ private fun SettingsRow(
             }
         }
     },
-    trailing: @Composable () -> Unit,
+    trailing: @Composable () -> Unit = {},
 ) {
     Row(
         modifier.fillMaxWidth().heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = 14.dp),

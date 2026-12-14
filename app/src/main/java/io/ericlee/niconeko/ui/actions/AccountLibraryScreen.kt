@@ -84,7 +84,6 @@ private fun MyPageEntry(index: Int, count: Int, symbol: NicoSymbol, title: Strin
             if (unreadCount != null && unreadCount > 0) Badge(containerColor = MaterialTheme.colorScheme.error) {
                 Text(if (unreadCount > 99) "99+" else unreadCount.toString())
             } else if (hasUnread) Badge(containerColor = MaterialTheme.colorScheme.error)
-            NicoIcon(NicoSymbol.Arrow, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

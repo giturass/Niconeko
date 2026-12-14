@@ -210,6 +210,7 @@ fun VideoDetailScreen(
                         onLiveEnded = onLiveEnded,
                         retainExistingSession = retainExistingSession,
                         videoTitle = displayedTitle,
+                        onShare = if (video.isLive && watchUrl != null) ({ shareVideo(context, displayedTitle, watchUrl) }) else null,
                         danmaku = effectiveDanmaku,
                         onDanmakuChange = { danmaku = it },
                         commentBridge = commentBridge,
@@ -454,15 +455,6 @@ fun VideoDetailScreen(
                             TextButton(onClick = { showingComments = true },
                                 contentPadding = PaddingValues(horizontal = 8.dp)) {
                                 Text("评论", color = if (showingComments) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (video.isLive) {
-                                TextButton(
-                                    onClick = { watchUrl?.let { shareVideo(context, displayedTitle, it) } },
-                                    enabled = watchUrl != null,
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                ) {
-                                    Text("分享", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
                             }
                             Spacer(Modifier.weight(1f))
                             FilledTonalButton(onClick = { commentBridge.actions?.openComposer?.invoke() },
