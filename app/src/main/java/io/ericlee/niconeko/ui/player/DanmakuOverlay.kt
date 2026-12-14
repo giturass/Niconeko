@@ -241,15 +241,17 @@ internal fun selectUpcomingCommentsForTranslation(
     windowBehindMs: Long = 2_000L,
     windowAheadMs: Long = 35_000L,
     maxCount: Int = 24,
+    maxScanItems: Int = 400,
     isAlreadyTranslated: (String) -> Boolean = { false },
 ): List<String> {
     if (layout.isEmpty() || maxCount <= 0) return emptyList()
     val startMs = positionMs - windowBehindMs
     val endMs = positionMs + windowAheadMs
     val first = lowerBoundByPositionMs(layout, startMs)
+    val scanEnd = minOf(layout.size, first + maxScanItems.coerceAtLeast(maxCount))
     val counts = LinkedHashMap<String, Int>()
     val firstSeen = HashMap<String, Long>()
-    for (index in first until layout.size) {
+    for (index in first until scanEnd) {
         val item = layout[index]
         if (item.positionMs > endMs) break
         val text = item.text
@@ -402,16 +404,24 @@ fun DanmakuOverlay(
         DisposableEffect(Unit) {
             onDispose { currentRequestTranslationBatch?.invoke(emptyList()) }
         }
-        LaunchedEffect(settings.translateComments, layout, isPlaying) {
+        val currentLayout by rememberUpdatedState(layout)
+        LaunchedEffect(settings.translateComments, isPlaying) {
             val requestBatch = currentRequestTranslationBatch ?: return@LaunchedEffect
-            if (!settings.translateComments || layout.isEmpty()) {
+            if (!settings.translateComments) {
                 requestBatch(emptyList())
                 return@LaunchedEffect
             }
             while (isActive) {
+                val activeLayout = currentLayout
+                if (activeLayout.isEmpty()) {
+                    requestBatch(emptyList())
+                    if (!isPlaying) break
+                    delay(500)
+                    continue
+                }
                 val pos = if (isPlaying) currentPositionProvider() else currentPausedPositionProvider()
                 val upcoming = selectUpcomingCommentsForTranslation(
-                    layout = layout,
+                    layout = activeLayout,
                     positionMs = pos,
                     isAlreadyTranslated = { text -> currentTranslateText?.invoke(text) != null },
                 )

@@ -543,7 +543,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     }
     // An owner change only moves lifecycle observation; it cannot release a remembered player.
     val currentInPictureInPicture by rememberUpdatedState(inPictureInPicture)
-    DisposableEffect(player, lifecycle, sender) {
+    DisposableEffect(player, lifecycle, sender, isLive) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 commentPlayback?.abandon()
@@ -559,7 +559,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                 savePosition()
                 interaction.endBoost()
                 interaction.cancelScrub()
-                if (!currentInPictureInPicture) {
+                if (shouldDisableVideoTrackInBackground(isLive = isLive, inPictureInPicture = currentInPictureInPicture)) {
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                         .build()

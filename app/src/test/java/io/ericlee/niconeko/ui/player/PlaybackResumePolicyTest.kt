@@ -50,4 +50,11 @@ class PlaybackResumePolicyTest {
         policy.cancel()
         assertFalse(policy.consumeResume())
     }
+
+    @Test fun `live playback keeps video track enabled in background while vod disables it outside pip`() {
+        assertTrue(shouldDisableVideoTrackInBackground(isLive = false, inPictureInPicture = false))
+        assertFalse(shouldDisableVideoTrackInBackground(isLive = false, inPictureInPicture = true))
+        assertFalse(shouldDisableVideoTrackInBackground(isLive = true, inPictureInPicture = false))
+        assertFalse(shouldDisableVideoTrackInBackground(isLive = true, inPictureInPicture = true))
+    }
 }

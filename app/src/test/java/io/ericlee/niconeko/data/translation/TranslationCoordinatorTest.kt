@@ -280,4 +280,63 @@ class TranslationCoordinatorTest {
         assertEquals("zh:c2", coordinator.stateFor("c2").value?.translated)
         assertEquals("zh:c3", coordinator.stateFor("c3").value?.translated)
     }
+
+    @Test fun `burst translateComment coalesces into one batch and drains newest comments first`() = runTest {
+        val batches = mutableListOf<List<String>>()
+        val coordinator = TranslationCoordinator(
+            scope = this,
+            translateText = { "single:$it" },
+            translateBatch = { items ->
+                batches.add(items)
+                items.associateWith { "zh:$it" }
+            },
+            maxBatchSize = 2,
+            batchCoalesceDelayMs = 150L,
+        )
+        coordinator.translateComment("old1")
+        coordinator.translateComment("old2")
+        coordinator.translateComment("new1")
+        coordinator.translateComment("new2")
+        advanceUntilIdle()
+
+        assertEquals(listOf(listOf("new1", "new2"), listOf("old1", "old2")), batches)
+    }
+
+    @Test fun `failed danmaku items respect cooldown before retrying`() = runTest {
+        var clock = 1_000L
+        val batches = mutableListOf<List<String>>()
+        var failFirst = true
+        val coordinator = TranslationCoordinator(
+            scope = this,
+            translateText = { "single:$it" },
+            translateBatch = { items ->
+                batches.add(items)
+                if (failFirst) {
+                    failFirst = false
+                    throw TranslationException("服务繁忙")
+                }
+                items.associateWith { "zh:$it" }
+            },
+            danmakuFailureCooldownMs = 15_000L,
+            nowMs = { clock },
+        )
+        coordinator.updateDanmakuBatch(listOf("a", "b"))
+        advanceUntilIdle()
+        assertEquals(1, batches.size)
+
+        // Immediately re-queuing during cooldown skips failed items.
+        clock += 2_000L
+        coordinator.updateDanmakuBatch(listOf("a", "b", "c"))
+        advanceUntilIdle()
+        assertEquals(1, batches.size) // "c" runs as single-item fallback
+        assertEquals("single:c", coordinator.stateFor("c").value?.translated)
+
+        // After cooldown expires, failed items can be retried.
+        clock += 15_000L
+        coordinator.updateDanmakuBatch(listOf("a", "b"))
+        advanceUntilIdle()
+        assertEquals(2, batches.size)
+        assertEquals("zh:a", coordinator.stateFor("a").value?.translated)
+        assertEquals("zh:b", coordinator.stateFor("b").value?.translated)
+    }
 }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,9 @@ class TranslationCoordinator(
     private val maxEntries: Int = 1024,
     private val maxPending: Int = 128,
     private val maxBatchSize: Int = TranslationRepository.MAX_BATCH_ITEMS,
+    private val batchCoalesceDelayMs: Long = 150L,
+    private val danmakuFailureCooldownMs: Long = 15_000L,
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val states = LinkedHashMap<String, TranslationState>(32, 0.75f, true)
     private val flows = HashMap<String, MutableStateFlow<TranslationState?>>()
@@ -38,6 +42,7 @@ class TranslationCoordinator(
     private val priorityPending = LinkedHashSet<String>()
     private val danmakuPending = LinkedHashSet<String>()
     private val commentListPending = LinkedHashSet<String>()
+    private val danmakuCooldownUntil = LinkedHashMap<String, Long>()
     private val activeTexts = HashSet<String>()
     private var worker: Job? = null
     private var cacheClearJob: Job? = null
@@ -110,9 +115,15 @@ class TranslationCoordinator(
     fun updateDanmakuBatch(texts: List<String>) {
         danmakuPending.clear()
         if (texts.isEmpty()) return
+        val now = nowMs()
         for (text in texts) {
             if (danmakuPending.size >= maxBatchSize) break
             if (text.isBlank() || text in activeTexts) continue
+            val cooldownUntil = danmakuCooldownUntil[text]
+            if (cooldownUntil != null) {
+                if (now < cooldownUntil) continue
+                danmakuCooldownUntil.remove(text)
+            }
             val existing = states[text]
             if (existing?.translated != null || existing?.loading == true) continue
             val cached = peekMemory(text)
@@ -154,6 +165,7 @@ class TranslationCoordinator(
     /** Cancel in-flight work and clear previous error states when API settings change. */
     fun onConfigChanged() {
         cancelPending()
+        danmakuCooldownUntil.clear()
         val iterator = states.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
@@ -168,6 +180,7 @@ class TranslationCoordinator(
     fun clearCache() {
         if (cacheClearJob?.isActive == true) return
         cancelPending()
+        danmakuCooldownUntil.clear()
         states.clear()
         flows.values.forEach { it.value = null }
         pruneUnsubscribedFlows()
@@ -215,12 +228,24 @@ class TranslationCoordinator(
                         continue
                     }
                     if (danmakuPending.isNotEmpty()) {
+                        if (danmakuPending.size < maxBatchSize && batchCoalesceDelayMs > 0L) {
+                            delay(batchCoalesceDelayMs)
+                            if (generation != startedGeneration) break
+                            if (priorityPending.isNotEmpty()) continue
+                        }
+                        if (danmakuPending.isEmpty()) continue
                         val batch = drainBatch(danmakuPending)
                         runBatch(batch, startedGeneration, reportErrors = false)
                         continue
                     }
                     if (commentListPending.isNotEmpty()) {
-                        val batch = drainBatch(commentListPending)
+                        if (commentListPending.size < maxBatchSize && batchCoalesceDelayMs > 0L) {
+                            delay(batchCoalesceDelayMs)
+                            if (generation != startedGeneration) break
+                            if (priorityPending.isNotEmpty() || danmakuPending.isNotEmpty()) continue
+                        }
+                        if (commentListPending.isEmpty()) continue
+                        val batch = drainNewestBatch(commentListPending)
                         runBatch(batch, startedGeneration, reportErrors = true)
                         continue
                     }
@@ -247,6 +272,30 @@ class TranslationCoordinator(
             iterator.remove()
         }
         return batch
+    }
+
+    private fun drainNewestBatch(queue: LinkedHashSet<String>): List<String> {
+        val size = minOf(queue.size, maxBatchSize)
+        if (size == 0) return emptyList()
+        if (queue.size <= maxBatchSize) {
+            val batch = ArrayList<String>(queue)
+            queue.clear()
+            return batch
+        }
+        val items = queue.toList()
+        val batch = items.subList(items.size - size, items.size).toList()
+        for (item in batch) queue.remove(item)
+        return batch
+    }
+
+    private fun markDanmakuCooldown(text: String) {
+        if (danmakuFailureCooldownMs <= 0L) return
+        danmakuCooldownUntil.remove(text)
+        danmakuCooldownUntil[text] = nowMs() + danmakuFailureCooldownMs
+        while (danmakuCooldownUntil.size > maxEntries) {
+            val oldest = danmakuCooldownUntil.keys.firstOrNull() ?: break
+            danmakuCooldownUntil.remove(oldest)
+        }
     }
 
     private suspend fun runSingle(text: String, startedGeneration: Int) {
@@ -286,6 +335,7 @@ class TranslationCoordinator(
                         throw cancelled
                     } catch (_: Exception) {
                         // Danmaku overlay stays on original text without sticking an error state.
+                        if (generation == startedGeneration) markDanmakuCooldown(item)
                     } finally {
                         activeTexts.remove(item)
                     }
@@ -306,6 +356,8 @@ class TranslationCoordinator(
                     } else if (reportErrors && states[item]?.loading == true) {
                         states.remove(item)
                         flows[item]?.value = null
+                    } else if (!reportErrors) {
+                        markDanmakuCooldown(item)
                     }
                 }
                 if (resolvedAny) mutableRevision.value += 1
@@ -317,6 +369,8 @@ class TranslationCoordinator(
                 if (reportErrors) {
                     val message = errorMessage(error)
                     for (item in batch) update(item, TranslationState(error = message))
+                } else {
+                    for (item in batch) markDanmakuCooldown(item)
                 }
             }
         } finally {

@@ -25,3 +25,11 @@ internal class PlaybackResumePolicy {
         pending = false
     }
 }
+
+/**
+ * Disabling the video track in background saves decoding on static VOD playlists,
+ * but on live LL-HLS it stops the primary video variant from refreshing the sliding
+ * window, causing background audio dropouts and a forced re-buffer on foreground return.
+ */
+internal fun shouldDisableVideoTrackInBackground(isLive: Boolean, inPictureInPicture: Boolean): Boolean =
+    !isLive && !inPictureInPicture
