@@ -244,6 +244,7 @@ internal class PlaybackSession(
     val liveComments = mutableLiveComments.asStateFlow()
     private var installedLiveUrl: String? = null
     private val liveResyncGuard = LiveEdgeResyncGuard(SystemClock::elapsedRealtime)
+    private val liveDecoderRecoverGuard = LiveEdgeResyncGuard(SystemClock::elapsedRealtime)
     private val liveRecovery = if (isLive) LivePlaybackRecovery(scope, SystemClock::elapsedRealtime,
         connect = ::connectLive,
         onConnecting = { connecting ->
@@ -323,6 +324,12 @@ internal class PlaybackSession(
                     if (closed) return
                     if (isLive && error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
                         !mutableLoadState.value.reconnecting && liveResyncGuard.tryConsume()) {
+                        seekToDefaultPosition()
+                        prepare()
+                        return
+                    }
+                    if (isLive && isTransientLiveDecoderError(error.errorCode) &&
+                        !mutableLoadState.value.reconnecting && liveDecoderRecoverGuard.tryConsume()) {
                         seekToDefaultPosition()
                         prepare()
                         return
@@ -489,6 +496,7 @@ internal class PlaybackSession(
         if (source.url == installedLiveUrl) return
         installedLiveUrl = source.url
         liveResyncGuard.reset()
+        liveDecoderRecoverGuard.reset()
         // A fresh source factory owns the current seat's client and its shared HLS cookie jar.
         val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(live.client))
             .setAllowChunklessPreparation(true)
@@ -530,6 +538,7 @@ internal class PlaybackSession(
         mutableLiveComments.value = mutableLiveComments.value.copy(loading = true, connected = false)
         installedLiveUrl = null
         liveResyncGuard.reset()
+        liveDecoderRecoverGuard.reset()
         player.stop()
         liveRepository?.close()
         liveRepository = null
@@ -599,6 +608,10 @@ private class LivePlaybackAdapter(private val repository: LivePlaybackRepository
 
 internal fun LivePlaybackSource.asPlaybackSource() = PlaybackSource(url, heights, comments = null, title = title,
     description = description, providerName = providerName, isLive = true, creator = creator)
+
+internal fun isTransientLiveDecoderError(errorCode: Int): Boolean =
+    errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+        errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
 
 /** Classify only safe types and status codes; exception messages may contain signed HLS URLs. */
 internal fun liveMediaFailure(error: PlaybackException): LivePlaybackException {

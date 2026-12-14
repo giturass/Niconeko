@@ -540,6 +540,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         }
     }
     // An owner change only moves lifecycle observation; it cannot release a remembered player.
+    val currentInPictureInPicture by rememberUpdatedState(inPictureInPicture)
     DisposableEffect(player, lifecycle, sender) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
@@ -556,6 +557,17 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
                 savePosition()
                 interaction.endBoost()
                 interaction.cancelScrub()
+                if (!currentInPictureInPicture) {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                        .build()
+                }
+            } else if (event == Lifecycle.Event.ON_START) {
+                if (player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                        .build()
+                }
             }
         }
         lifecycle.addObserver(observer)

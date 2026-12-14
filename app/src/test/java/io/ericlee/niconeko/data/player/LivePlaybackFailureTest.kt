@@ -38,4 +38,12 @@ class LivePlaybackFailureTest {
         assertFalse(unknown.message.orEmpty().contains("private"))
         assertFalse(unknown.message.orEmpty().contains("授权"))
     }
+
+    @Test fun transientLiveDecoderErrorsAllowInPlaceRecoveryWhileUnsupportedFormatsDoNot() {
+        assertTrue(isTransientLiveDecoderError(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED))
+        assertTrue(isTransientLiveDecoderError(PlaybackException.ERROR_CODE_DECODING_FAILED))
+        assertFalse(isTransientLiveDecoderError(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED))
+        assertFalse(isTransientLiveDecoderError(PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES))
+        assertFalse(isTransientLiveDecoderError(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+    }
 }
