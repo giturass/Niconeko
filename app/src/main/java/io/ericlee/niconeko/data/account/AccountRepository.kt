@@ -159,21 +159,44 @@ class AccountRepository internal constructor(
     }
 
     /** Removes only the current credential without invalidating any other saved account. */
-    fun logout() = synchronized(lock) {
-        generation += 1
-        activeJob?.cancel()
-        activeJob = null
+    suspend fun logout() = coroutineScope {
+        val job = currentCoroutineContext().job
+        val operation = synchronized(lock) {
+            activeJob?.cancel()
+            activeJob = job
+            generation += 1
+            mutableState.value = mutableState.value.copy(loading = true, error = null)
+            generation
+        }
         try {
-            restore()
-            val updated = SessionSnapshot(snapshot.accounts.filterNot { it.account.userId == snapshot.activeUserId })
-            persist(updated)
-            snapshot = updated
-            savedSession = null
-            mutableState.value = AccountState(revision = mutableState.value.revision + 1,
-                savedAccounts = snapshot.metadata())
-        } catch (_: Exception) {
-            mutableState.value = mutableState.value.copy(loading = false,
-                error = "本机登录凭据未能删除，请检查存储空间后重试退出登录。")
+            withContext(Dispatchers.IO) {
+                synchronized(lock) {
+                    if (operation != generation) return@synchronized
+                    try {
+                        restore()
+                        val updated = SessionSnapshot(snapshot.accounts.filterNot { it.account.userId == snapshot.activeUserId })
+                        persist(updated)
+                        snapshot = updated
+                        savedSession = null
+                        mutableState.value = AccountState(
+                            revision = mutableState.value.revision + 1,
+                            savedAccounts = snapshot.metadata(),
+                        )
+                    } catch (_: Exception) {
+                        mutableState.value = mutableState.value.copy(
+                            loading = false,
+                            error = "本机登录凭据未能删除，请检查存储空间后重试退出登录。",
+                        )
+                    }
+                }
+            }
+        } finally {
+            synchronized(lock) {
+                if (operation == generation) {
+                    activeJob = null
+                    mutableState.value = mutableState.value.copy(loading = false)
+                }
+            }
         }
     }
 }

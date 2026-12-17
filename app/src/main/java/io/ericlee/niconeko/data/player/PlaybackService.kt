@@ -53,6 +53,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import java.io.IOException
 import javax.crypto.BadPaddingException
@@ -226,6 +227,8 @@ internal class PlaybackSession(
         private set
     private val preferences = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
     private val positionStore = PlaybackPositionStore(preferences)
+    private var lastQueuedPositionMs: Long = Long.MIN_VALUE
+    private var lastSaveElapsedMs: Long = 0L
     private val vodRecovery = if (!isLive) VodPlaybackRecovery(SystemClock::elapsedRealtime) else null
     private var vodRecoverJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -299,10 +302,6 @@ internal class PlaybackSession(
         .setLoadControl(loadControl)
         .setTrackSelector(trackSelector)
         .apply { if (isLive) setLivePlaybackSpeedControl(LivePlaybackConfig.livePlaybackSpeedControl()) }
-        .setMediaSourceFactory(
-            HlsMediaSource.Factory(mediaDataSourceFactory(repository.client))
-                .setAllowChunklessPreparation(true),
-        )
         .setSeekBackIncrementMs(10_000)
         .setSeekForwardIncrementMs(10_000)
         .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -357,7 +356,7 @@ internal class PlaybackSession(
                 val source = repository.resolve(videoId)
                 ensureActive()
                 mutableLoadState.value = PlaybackLoadState(source)
-                val resumePositionMs = positionStore.get(videoId)
+                val resumePositionMs = withContext(Dispatchers.IO) { positionStore.get(videoId) }
                 val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(repository.client))
                     .setAllowChunklessPreparation(true)
                     .createMediaSource(mediaItem(source))
@@ -376,7 +375,7 @@ internal class PlaybackSession(
         if (!isLive) scope.launch {
             while (true) {
                 delay(5_000)
-                if (player.isPlaying) savePosition()
+                if (player.isPlaying) savePosition(force = false)
             }
         }
     }
@@ -384,13 +383,13 @@ internal class PlaybackSession(
     /** Silently re-authorizes an expired VOD HLS session and resumes from the last playback position. */
     private fun recoverVodPlayback() {
         if (closed || isLive) return
-        val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
-            .takeIf { it > 0L } ?: positionStore.get(videoId)
+        val currentPos = player.currentPosition.coerceAtLeast(0L)
         val shouldPlay = player.playWhenReady
         vodRecoverJob?.cancel()
         mutableLoadState.value = mutableLoadState.value.copy(error = null, reconnecting = true)
         onAuthorizationStarted()
         vodRecoverJob = scope.launch {
+            val resumePositionMs = if (currentPos > 0L) currentPos else withContext(Dispatchers.IO) { positionStore.get(videoId) }
             val previousRepository = repository
             val nextRepository = GuestPlaybackRepository(sessionCookie = cookie)
             try {
@@ -578,21 +577,33 @@ internal class PlaybackSession(
         }
     }
 
-    fun savePosition() {
+    fun savePosition(force: Boolean = true) {
         if (isLive || closed || player.isReleased || player.mediaItemCount == 0) return
         val position = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition.coerceAtLeast(0L)
-        positionStore.put(videoId, position)
+        if (position == lastQueuedPositionMs) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!force && lastSaveElapsedMs != 0L && nowElapsed - lastSaveElapsedMs < 4_000L) return
+        lastQueuedPositionMs = position
+        lastSaveElapsedMs = nowElapsed
+        positionSaveScope.launch {
+            positionStore.put(videoId, position)
+        }
     }
 
     fun close() {
         if (closed) return
-        savePosition()
+        savePosition(force = true)
         closed = true
         vodRecoverJob?.cancel()
         liveRecovery?.close()
         scope.cancel()
         player.release()
         repository.close()
+    }
+
+    companion object {
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        private val positionSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     }
 }
 

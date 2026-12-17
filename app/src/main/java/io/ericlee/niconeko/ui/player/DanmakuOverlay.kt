@@ -22,6 +22,9 @@ import io.ericlee.niconeko.data.translation.isNonTranslatableComment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
@@ -90,54 +93,141 @@ internal data class LaidOutComment(
     val sizeScale: Float = 1f,
     val laneSpan: Int = 1,
     val font: Int = 0,
-)
-
-internal fun layoutDanmaku(
-    comments: List<DanmakuComment>,
-    blockedWords: Set<String>,
-    density: Float,
-    viewportWidth: Float,
-    lanes: Int,
-    textSize: Float,
-    measureWidth: (String) -> Float,
-    checkActive: () -> Unit = {},
-    measureStyledWidth: ((String, Float, Int) -> Float)? = null,
-    scrollDurationMs: Float = 7000f,
-    showScroll: Boolean = true,
-    showTop: Boolean = true,
-    showBottom: Boolean = true,
-    showColored: Boolean = true,
-): List<LaidOutComment> {
-    if (comments.isEmpty() || viewportWidth <= 0f || lanes <= 0) return emptyList()
-    val effectiveScrollDurationMs = scrollDurationMs.coerceIn(3000f, 15000f)
-    val densityThreshold = (density * 100).toInt()
-    val hasBlockedWords = blockedWords.isNotEmpty()
-    val filtered = ArrayList<DanmakuComment>(comments.size)
-    var isSorted = true
-    var previousPositionMs = Long.MIN_VALUE
-    for (i in comments.indices) {
-        if (i and 255 == 0) checkActive()
-        val c = comments[i]
-        if (c.body.isBlank() || c.body.length > 160 || c.score < -10000) continue
-        val positionCmd = commentCommandPosition(c.commands)
-        if (positionCmd == "ue" && !showTop) continue
-        if (positionCmd == "shita" && !showBottom) continue
-        if (positionCmd != "ue" && positionCmd != "shita" && !showScroll) continue
-        val colorRgb = commentCommandColor(c.commands) and 0x00FFFFFF
-        if (!showColored && colorRgb != 0xFFFFFF) continue
-        if (densityThreshold < 100 && (c.id.hashCode().toLong().and(0x7FFFFFFF) % 100) >= densityThreshold) continue
-        if (hasBlockedWords && blockedWords.any { c.body.contains(it, ignoreCase = true) }) continue
-        if (c.positionMs < previousPositionMs) isSorted = false
-        previousPositionMs = c.positionMs
-        filtered.add(c)
+    val id: String = "",
+) {
+    val renderKey: Long = run {
+        var h = 1125899906842597L
+        h = h * 31L + positionMs
+        h = h * 31L + lane.toLong()
+        h = h * 31L + id.hashCode().toLong()
+        h = h * 31L + text.hashCode().toLong()
+        h
     }
-    if (filtered.isEmpty()) return emptyList()
-    if (!isSorted) filtered.sortBy { it.positionMs }
-    val laneEnds = LongArray(lanes) { Long.MIN_VALUE }
-    val prior = arrayOfNulls<LaidOutComment>(lanes)
-    val topEnds = LongArray(lanes) { Long.MIN_VALUE }
-    val bottomEnds = LongArray(lanes) { Long.MIN_VALUE }
-    return buildList(filtered.size) {
+}
+
+internal class IncrementalDanmakuLayouter(
+    private val blockedWords: Set<String>,
+    private val density: Float,
+    private val viewportWidth: Float,
+    private val lanes: Int,
+    private val textSize: Float,
+    scrollDurationMs: Float = 7000f,
+    private val showScroll: Boolean = true,
+    private val showTop: Boolean = true,
+    private val showBottom: Boolean = true,
+    private val showColored: Boolean = true,
+) {
+    private val effectiveScrollDurationMs = scrollDurationMs.coerceIn(3000f, 15000f)
+    private val densityThreshold = (density * 100).toInt()
+    private val hasBlockedWords = blockedWords.isNotEmpty()
+    private val laneEnds = LongArray(lanes.coerceAtLeast(0)) { Long.MIN_VALUE }
+    private val prior = arrayOfNulls<LaidOutComment>(lanes.coerceAtLeast(0))
+    private val topEnds = LongArray(lanes.coerceAtLeast(0)) { Long.MIN_VALUE }
+    private val bottomEnds = LongArray(lanes.coerceAtLeast(0)) { Long.MIN_VALUE }
+    private val laidOut = ArrayList<LaidOutComment>()
+    private val seenIds = HashSet<String>()
+    private var initialized = false
+    private var snapshot: List<LaidOutComment> = emptyList()
+
+    fun reset() {
+        laneEnds.fill(Long.MIN_VALUE)
+        prior.fill(null)
+        topEnds.fill(Long.MIN_VALUE)
+        bottomEnds.fill(Long.MIN_VALUE)
+        laidOut.clear()
+        seenIds.clear()
+        initialized = false
+        snapshot = emptyList()
+    }
+
+    fun update(
+        comments: List<DanmakuComment>,
+        measureWidth: (String) -> Float,
+        checkActive: () -> Unit = {},
+        measureStyledWidth: ((String, Float, Int) -> Float)? = null,
+    ): List<LaidOutComment> {
+        if (comments.isEmpty() || viewportWidth <= 0f || lanes <= 0) {
+            reset()
+            return emptyList()
+        }
+        val toProcess: List<DanmakuComment>
+        var pruned = false
+        if (!initialized) {
+            toProcess = comments
+            for (i in comments.indices) {
+                if (i and 255 == 0) checkActive()
+                seenIds.add(comments[i].id)
+            }
+        } else {
+            val currentIds = HashSet<String>(comments.size * 2)
+            val incoming = ArrayList<DanmakuComment>()
+            var hasOverlap = false
+            var newestPos = laidOut.lastOrNull()?.positionMs ?: Long.MIN_VALUE
+            for (i in comments.indices) {
+                if (i and 255 == 0) checkActive()
+                val c = comments[i]
+                currentIds.add(c.id)
+                if (c.positionMs > newestPos) newestPos = c.positionMs
+                if (c.id in seenIds) {
+                    hasOverlap = true
+                } else {
+                    incoming.add(c)
+                }
+            }
+            if (!hasOverlap) {
+                reset()
+                toProcess = comments
+                for (i in comments.indices) {
+                    if (i and 255 == 0) checkActive()
+                    seenIds.add(comments[i].id)
+                }
+            } else {
+                val keepWindowMs = maxOf(effectiveScrollDurationMs.toLong(), 4000L) + 15_000L
+                val maxRetained = maxOf(comments.size + 256, 2000)
+                var writeIdx = 0
+                for (i in laidOut.indices) {
+                    val item = laidOut[i]
+                    val inCurrent = item.id in currentIds
+                    val recent = newestPos - item.positionMs <= keepWindowMs
+                    if (inCurrent || (recent && laidOut.size - i <= maxRetained)) {
+                        laidOut[writeIdx++] = item
+                    } else {
+                        pruned = true
+                    }
+                }
+                if (writeIdx < laidOut.size) {
+                    laidOut.subList(writeIdx, laidOut.size).clear()
+                }
+                seenIds.retainAll(currentIds)
+                for (i in laidOut.indices) seenIds.add(laidOut[i].id)
+                for (i in incoming.indices) seenIds.add(incoming[i].id)
+                if (incoming.isEmpty() && !pruned) return snapshot
+                toProcess = incoming
+            }
+        }
+
+        val filtered = ArrayList<DanmakuComment>(toProcess.size)
+        var isSorted = true
+        var previousPositionMs = Long.MIN_VALUE
+        for (i in toProcess.indices) {
+            if (i and 255 == 0) checkActive()
+            val c = toProcess[i]
+            if (c.body.isBlank() || c.body.length > 160 || c.score < -10000) continue
+            val positionCmd = commentCommandPosition(c.commands)
+            if (positionCmd == "ue" && !showTop) continue
+            if (positionCmd == "shita" && !showBottom) continue
+            if (positionCmd != "ue" && positionCmd != "shita" && !showScroll) continue
+            val colorRgb = commentCommandColor(c.commands) and 0x00FFFFFF
+            if (!showColored && colorRgb != 0xFFFFFF) continue
+            if (densityThreshold < 100 && (c.id.hashCode().toLong().and(0x7FFFFFFF) % 100) >= densityThreshold) continue
+            if (hasBlockedWords && blockedWords.any { c.body.contains(it, ignoreCase = true) }) continue
+            if (c.positionMs < previousPositionMs) isSorted = false
+            previousPositionMs = c.positionMs
+            filtered.add(c)
+        }
+        if (filtered.isNotEmpty() && !isSorted) filtered.sortBy { it.positionMs }
+
+        var appended = false
         for (index in filtered.indices) {
             if (index and 63 == 0) checkActive()
             val comment = filtered[index]
@@ -189,15 +279,59 @@ internal fun layoutDanmaku(
                 sizeScale = sizeScale,
                 laneSpan = laneSpan,
                 font = font,
+                id = comment.id,
             )
-            add(item)
+            if (laidOut.isEmpty() || item.positionMs >= laidOut.last().positionMs) {
+                laidOut.add(item)
+            } else {
+                laidOut.add(lowerBoundByPositionMs(laidOut, item.positionMs), item)
+            }
+            appended = true
             for (occupiedLane in chosenLane until chosenLane + laneSpan) {
                 ends[occupiedLane] = comment.positionMs + 4000
                 if (fixed == 0) prior[occupiedLane] = item
             }
         }
+        initialized = true
+        if (appended || pruned || snapshot.isEmpty()) {
+            snapshot = if (laidOut.isEmpty()) emptyList() else ArrayList(laidOut)
+        }
+        return snapshot
     }
 }
+
+internal fun layoutDanmaku(
+    comments: List<DanmakuComment>,
+    blockedWords: Set<String>,
+    density: Float,
+    viewportWidth: Float,
+    lanes: Int,
+    textSize: Float,
+    measureWidth: (String) -> Float,
+    checkActive: () -> Unit = {},
+    measureStyledWidth: ((String, Float, Int) -> Float)? = null,
+    scrollDurationMs: Float = 7000f,
+    showScroll: Boolean = true,
+    showTop: Boolean = true,
+    showBottom: Boolean = true,
+    showColored: Boolean = true,
+): List<LaidOutComment> = IncrementalDanmakuLayouter(
+    blockedWords = blockedWords,
+    density = density,
+    viewportWidth = viewportWidth,
+    lanes = lanes,
+    textSize = textSize,
+    scrollDurationMs = scrollDurationMs,
+    showScroll = showScroll,
+    showTop = showTop,
+    showBottom = showBottom,
+    showColored = showColored,
+).update(
+    comments = comments,
+    measureWidth = measureWidth,
+    checkActive = checkActive,
+    measureStyledWidth = measureStyledWidth,
+)
 
 internal fun hasActiveDanmaku(layout: List<LaidOutComment>, positionMs: Long, scrollDurationMs: Long): Boolean {
     if (layout.isEmpty()) return false
@@ -273,6 +407,127 @@ private data class CachedDanmakuTranslation(
     val blocked: Boolean,
 )
 
+private class DanmakuTranslationRenderCache {
+    val entries = HashMap<String, CachedDanmakuTranslation>(64)
+    val misses = HashSet<String>(64)
+    private var sampleSourceText: String? = null
+    private var cachedRevision: Long = Long.MIN_VALUE
+    private var cachedTextSize: Float = -1f
+    private var cachedBlockedWords: Set<String> = emptySet()
+
+    fun sync(revision: Long, textSize: Float, blockedWords: Set<String>, translator: (String) -> String?) {
+        if (cachedTextSize != textSize || cachedBlockedWords != blockedWords) {
+            entries.clear()
+            misses.clear()
+            sampleSourceText = null
+            cachedTextSize = textSize
+            cachedBlockedWords = blockedWords
+            cachedRevision = revision
+            return
+        }
+        if (cachedRevision != revision) {
+            misses.clear()
+            val probe = sampleSourceText
+            if (probe != null && translator(probe) == null) {
+                entries.clear()
+                sampleSourceText = null
+            }
+            cachedRevision = revision
+        }
+    }
+
+    fun putHit(cacheKey: String, sourceText: String, value: CachedDanmakuTranslation) {
+        if (entries.size >= 512) {
+            entries.clear()
+            sampleSourceText = null
+        }
+        entries[cacheKey] = value
+        if (sampleSourceText == null) sampleSourceText = sourceText
+    }
+
+    fun putMiss(sourceText: String) {
+        if (misses.size >= 512) misses.clear()
+        misses.add(sourceText)
+    }
+}
+
+/** Keeps active scrolling danmaku continuous when async translations arrive mid-flight. */
+internal class DanmakuScrollTracker {
+    private data class TrackedScroll(
+        var startElapsedMs: Float,
+        var startX: Float,
+        var width: Float,
+        var speedPxPerMs: Float,
+        var lastSeenFrame: Long,
+    )
+
+    private val tracked = HashMap<Long, TrackedScroll>(64)
+    private var frameCounter = 0L
+    private var lastViewportWidth = Float.NaN
+    private var lastScrollDurationMs = Float.NaN
+    private var lastMediaPositionMs = Long.MIN_VALUE
+
+    fun beginFrame(viewportWidth: Float, scrollDurationMs: Float, mediaPositionMs: Long) {
+        frameCounter++
+        if (viewportWidth != lastViewportWidth ||
+            scrollDurationMs != lastScrollDurationMs ||
+            (lastMediaPositionMs != Long.MIN_VALUE && mediaPositionMs < lastMediaPositionMs - 250L)
+        ) {
+            tracked.clear()
+        }
+        lastViewportWidth = viewportWidth
+        lastScrollDurationMs = scrollDurationMs
+        lastMediaPositionMs = mediaPositionMs
+    }
+
+    fun resolveX(
+        itemKey: Long,
+        viewportWidth: Float,
+        scrollDurationMs: Float,
+        elapsedMs: Float,
+        drawWidth: Float,
+    ): Float {
+        val existing = tracked[itemKey]
+        if (existing == null || elapsedMs < existing.startElapsedMs) {
+            val speed = (viewportWidth + drawWidth) / scrollDurationMs
+            val x = viewportWidth - speed * elapsedMs
+            tracked[itemKey] = TrackedScroll(
+                startElapsedMs = elapsedMs,
+                startX = x,
+                width = drawWidth,
+                speedPxPerMs = speed,
+                lastSeenFrame = frameCounter,
+            )
+            return x
+        }
+        val currentX = existing.startX - existing.speedPxPerMs * (elapsedMs - existing.startElapsedMs)
+        if (existing.width != drawWidth) {
+            existing.startElapsedMs = elapsedMs
+            existing.startX = currentX
+            existing.width = drawWidth
+            val remainingMs = scrollDurationMs - elapsedMs
+            if (remainingMs > 100f) {
+                val neededSpeed = (currentX + drawWidth) / remainingMs
+                if (neededSpeed > existing.speedPxPerMs) {
+                    existing.speedPxPerMs = neededSpeed
+                }
+            }
+        }
+        existing.lastSeenFrame = frameCounter
+        return currentX
+    }
+
+    fun endFrame() {
+        if (tracked.isEmpty()) return
+        val iterator = tracked.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value.lastSeenFrame != frameCounter) {
+                iterator.remove()
+            }
+        }
+    }
+}
+
 /** Positions derive from media time: pausing, seeking and speed changes stay synchronized. */
 @Composable
 fun DanmakuOverlay(
@@ -280,6 +535,7 @@ fun DanmakuOverlay(
     isPlaying: Boolean,
     settings: DanmakuSettings,
     modifier: Modifier = Modifier,
+    isLive: Boolean = false,
     positionProvider: () -> Long,
     pausedPositionProvider: () -> Long = positionProvider,
     translateText: ((String) -> String?)? = null,
@@ -310,11 +566,9 @@ fun DanmakuOverlay(
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
     }
-    // Bounded per-frame translation + text width cache to avoid per-frame allocations and measureText calls.
-    val translationCache = remember { HashMap<String, CachedDanmakuTranslation>(64) }
-    var cachedRevision by remember { mutableLongStateOf(Long.MIN_VALUE) }
-    var cachedTextSize by remember { mutableFloatStateOf(-1f) }
-    var cachedBlockedWords by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val translationCache = remember { DanmakuTranslationRenderCache() }
+    val scrollTracker = remember { DanmakuScrollTracker() }
+    val currentComments by rememberUpdatedState(comments)
     BoxWithConstraints(modifier.clipToBounds()) {
         val width = with(density) { maxWidth.toPx() }
         val height = with(density) { maxHeight.toPx() }
@@ -331,42 +585,70 @@ fun DanmakuOverlay(
                 settings.speedScale, settings.showScroll, settings.showTop, settings.showBottom, settings.showColored,
             )
         }
-        val layout by produceState(
-            initialValue = emptyList<LaidOutComment>(),
-            key1 = comments,
-            key2 = filterKey,
-            key3 = width to lanes,
-        ) {
-            if (comments.isEmpty() || width <= 0f || lanes <= 0) {
-                value = emptyList()
-                return@produceState
+        var layout by remember { mutableStateOf<List<LaidOutComment>>(emptyList()) }
+        LaunchedEffect(isLive, filterKey, width, lanes) {
+            if (width <= 0f || lanes <= 0) {
+                layout = emptyList()
+                return@LaunchedEffect
             }
-            value = withContext(Dispatchers.Default) {
-                val measuringPaint = Paint().apply {
-                    this.textSize = textSize
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+            val layouter = if (isLive) IncrementalDanmakuLayouter(
+                blockedWords = settings.blockedWords,
+                density = settings.density,
+                viewportWidth = width,
+                lanes = lanes,
+                textSize = textSize,
+                scrollDurationMs = scrollDurationMs,
+                showScroll = settings.showScroll,
+                showTop = settings.showTop,
+                showBottom = settings.showBottom,
+                showColored = settings.showColored,
+            ) else null
+            snapshotFlow { currentComments }
+                .conflate()
+                .collect { incomingComments ->
+                    if (incomingComments.isEmpty()) {
+                        layouter?.reset()
+                        layout = emptyList()
+                        return@collect
+                    }
+                    layout = withContext(Dispatchers.Default) {
+                        val measuringPaint = Paint().apply {
+                            this.textSize = textSize
+                            typeface = android.graphics.Typeface.DEFAULT_BOLD
+                        }
+                        val measureWidth: (String) -> Float = { measuringPaint.measureText(it) }
+                        val measureStyledWidth: (String, Float, Int) -> Float = { text, scale, font ->
+                            measuringPaint.textSize = textSize * scale
+                            measuringPaint.typeface = typefaces[font]
+                            measuringPaint.measureText(text)
+                        }
+                        if (layouter != null) {
+                            layouter.update(
+                                comments = incomingComments,
+                                measureWidth = measureWidth,
+                                checkActive = { coroutineContext.ensureActive() },
+                                measureStyledWidth = measureStyledWidth,
+                            )
+                        } else {
+                            layoutDanmaku(
+                                comments = incomingComments,
+                                blockedWords = settings.blockedWords,
+                                density = settings.density,
+                                viewportWidth = width,
+                                lanes = lanes,
+                                textSize = textSize,
+                                measureWidth = measureWidth,
+                                checkActive = { coroutineContext.ensureActive() },
+                                measureStyledWidth = measureStyledWidth,
+                                scrollDurationMs = scrollDurationMs,
+                                showScroll = settings.showScroll,
+                                showTop = settings.showTop,
+                                showBottom = settings.showBottom,
+                                showColored = settings.showColored,
+                            )
+                        }
+                    }
                 }
-                layoutDanmaku(
-                    comments = comments,
-                    blockedWords = settings.blockedWords,
-                    density = settings.density,
-                    viewportWidth = width,
-                    lanes = lanes,
-                    textSize = textSize,
-                    measureWidth = { measuringPaint.measureText(it) },
-                    checkActive = { coroutineContext.ensureActive() },
-                    measureStyledWidth = { text, scale, font ->
-                        measuringPaint.textSize = textSize * scale
-                        measuringPaint.typeface = typefaces[font]
-                        measuringPaint.measureText(text)
-                    },
-                    scrollDurationMs = scrollDurationMs,
-                    showScroll = settings.showScroll,
-                    showTop = settings.showTop,
-                    showBottom = settings.showBottom,
-                    showColored = settings.showColored,
-                )
-            }
         }
         // Invalidate drawing at display refresh rate only while visible comments are on screen;
         // otherwise sleep in short intervals until the next comment window approaches.
@@ -376,6 +658,7 @@ fun DanmakuOverlay(
         val currentRequestTranslationBatch by rememberUpdatedState(onRequestTranslationBatch)
         val currentPositionProvider by rememberUpdatedState(positionProvider)
         val currentPausedPositionProvider by rememberUpdatedState(pausedPositionProvider)
+        val currentTranslationRevisionProvider by rememberUpdatedState(translationRevisionProvider)
         LaunchedEffect(isPlaying, hasComments, layout, scrollDurationLong) {
             if (isPlaying && hasComments) {
                 var wasActive = true
@@ -411,23 +694,44 @@ fun DanmakuOverlay(
                 requestBatch(emptyList())
                 return@LaunchedEffect
             }
-            while (isActive) {
-                val activeLayout = currentLayout
-                if (activeLayout.isEmpty()) {
-                    requestBatch(emptyList())
-                    if (!isPlaying) break
-                    delay(500)
-                    continue
+            if (!isPlaying) {
+                snapshotFlow {
+                    Triple(currentLayout, currentPausedPositionProvider(), currentTranslationRevisionProvider())
                 }
-                val pos = if (isPlaying) currentPositionProvider() else currentPausedPositionProvider()
-                val upcoming = selectUpcomingCommentsForTranslation(
-                    layout = activeLayout,
-                    positionMs = pos,
-                    isAlreadyTranslated = { text -> currentTranslateText?.invoke(text) != null },
-                )
-                requestBatch(upcoming)
-                if (!isPlaying) break
-                delay(1000)
+                    .distinctUntilChanged()
+                    .collectLatest { (activeLayout, pos, _) ->
+                        if (activeLayout.isEmpty()) {
+                            requestBatch(emptyList())
+                            return@collectLatest
+                        }
+                        val upcoming = withContext(Dispatchers.Default) {
+                            selectUpcomingCommentsForTranslation(
+                                layout = activeLayout,
+                                positionMs = pos,
+                                isAlreadyTranslated = { text -> currentTranslateText?.invoke(text) != null },
+                            )
+                        }
+                        requestBatch(upcoming)
+                    }
+            } else {
+                while (isActive) {
+                    val activeLayout = currentLayout
+                    if (activeLayout.isEmpty()) {
+                        requestBatch(emptyList())
+                        delay(500)
+                        continue
+                    }
+                    val pos = currentPositionProvider()
+                    val upcoming = withContext(Dispatchers.Default) {
+                        selectUpcomingCommentsForTranslation(
+                            layout = activeLayout,
+                            positionMs = pos,
+                            isAlreadyTranslated = { text -> currentTranslateText?.invoke(text) != null },
+                        )
+                    }
+                    requestBatch(upcoming)
+                    delay(1000)
+                }
             }
         }
         Canvas(Modifier.fillMaxSize()) {
@@ -447,12 +751,10 @@ fun DanmakuOverlay(
             val first = lowerBoundByPositionMs(layout, mediaPosition - maxOf(scrollDurationLong, 4000L))
             val nativeCanvas = drawContext.canvas.nativeCanvas
             val translator = if (settings.translateComments) translateText else null
-            if (translator != null && (cachedRevision != revision || cachedTextSize != textSize || cachedBlockedWords != settings.blockedWords)) {
-                translationCache.clear()
-                cachedRevision = revision
-                cachedTextSize = textSize
-                cachedBlockedWords = settings.blockedWords
+            if (translator != null) {
+                translationCache.sync(revision, textSize, settings.blockedWords, translator)
             }
+            scrollTracker.beginFrame(size.width, scrollDurationMs, mediaPosition)
             var lastSizeScale = Float.NaN
             var lastFont = -1
             for (index in first until layout.size) {
@@ -477,8 +779,8 @@ fun DanmakuOverlay(
                 if (translator != null) {
                     val cacheKey = if (item.sizeScale == 1f && item.font == 0) item.text
                     else "${item.sizeScale}:${item.font}:${item.text}"
-                    var resolved = translationCache[cacheKey]
-                    if (resolved == null) {
+                    var resolved = translationCache.entries[cacheKey]
+                    if (resolved == null && item.text !in translationCache.misses) {
                         val raw = translator.invoke(item.text)
                         val cleaned = raw?.let { s ->
                             val replaced = if ('\n' in s) s.replace('\n', ' ') else s
@@ -489,8 +791,9 @@ fun DanmakuOverlay(
                                 settings.blockedWords.any { cleaned.contains(it, ignoreCase = true) }
                             val w = if (isBlocked) 0f else fillPaint.measureText(cleaned)
                             resolved = CachedDanmakuTranslation(cleaned, w, isBlocked)
-                            if (translationCache.size >= 512) translationCache.clear()
-                            translationCache[cacheKey] = resolved
+                            translationCache.putHit(cacheKey, item.text, resolved)
+                        } else {
+                            translationCache.putMiss(item.text)
                         }
                     }
                     if (resolved != null) {
@@ -507,11 +810,12 @@ fun DanmakuOverlay(
                 }
                 fillPaint.color = alphaMask or item.colorRgb
                 val x = if (item.fixed != 0) (size.width - drawWidth) / 2f else
-                    size.width - (size.width + drawWidth) * (elapsed / scrollDurationMs)
+                    scrollTracker.resolveX(item.renderKey, size.width, scrollDurationMs, elapsed.toFloat(), drawWidth)
                 val y = danmakuYPosition(item.fixed, item.lane, item.laneSpan, laneHeight, size.height)
                 nativeCanvas.drawText(drawText, x, y, strokePaint)
                 nativeCanvas.drawText(drawText, x, y, fillPaint)
             }
+            scrollTracker.endFrame()
         }
     }
 }

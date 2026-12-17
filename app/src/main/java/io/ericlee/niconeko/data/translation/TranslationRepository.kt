@@ -49,7 +49,7 @@ enum class TranslationTarget(
 fun isNonTranslatableComment(text: String): Boolean {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return true
-    val withoutUrls = URL_PATTERN.replace(trimmed, "").trim()
+    val withoutUrls = if (trimmed.contains("://")) URL_PATTERN.replace(trimmed, "").trim() else trimmed
     if (withoutUrls.isEmpty()) return true
     return withoutUrls.none { ch -> ch.isLetter() && ch !in "wWｗＷ" }
 }
