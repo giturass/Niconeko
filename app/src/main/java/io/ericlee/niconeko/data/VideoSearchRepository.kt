@@ -183,6 +183,57 @@ class VideoSearchRepository(
     }
 }
 
+private val DIRECT_VIDEO_ID_PATTERN = Regex("^(sm|nm|so)([1-9][0-9]{0,18})$", RegexOption.IGNORE_CASE)
+private val VIDEO_WATCH_HOSTS = setOf(
+    "nicovideo.jp",
+    "www.nicovideo.jp",
+    "sp.nicovideo.jp",
+    "m.nicovideo.jp",
+    "embed.nicovideo.jp",
+)
+private val VIDEO_SHORT_HOSTS = setOf("nico.ms", "www.nico.ms")
+private val VIDEO_WATCH_PATH_PATTERN = Regex("^/watch/((?:sm|nm|so)?[1-9][0-9]{0,18})/?$", RegexOption.IGNORE_CASE)
+private val VIDEO_SHORT_PATH_PATTERN = Regex("^/((?:sm|nm|so)?[1-9][0-9]{0,18})/?$", RegexOption.IGNORE_CASE)
+private val VIDEO_URL_CANDIDATE_PATTERN = Regex(
+    """https?://[!#$%&*+,./0-9:;=?@A-Z^_`a-z|~-]+|(?<![A-Za-z0-9._/@:-])(?:(?:www\.|sp\.|m\.|embed\.)?nicovideo\.jp/watch/|(?:www\.)?nico\.ms/)[!#$%&*+,./0-9:;=?@A-Z^_`a-z|~-]+""",
+    RegexOption.IGNORE_CASE,
+)
+private val VIDEO_URL_TRAILING_PUNCTUATION = setOf('.', ',', ';', ':', '!', '?')
+
+/** Extracts a canonical video ID from an explicit ID or an official watch/share link. */
+fun parseDirectVideoId(input: String): String? {
+    if (input.length > 4096 || input.any { it.code < 32 && it != '\n' && it != '\r' && it != '\t' }) return null
+    val text = input.trim { it.isWhitespace() }
+    if (text.isEmpty()) return null
+    DIRECT_VIDEO_ID_PATTERN.matchEntire(text)?.let { match ->
+        val digits = match.groupValues[2]
+        return if (digits.toLongOrNull() != null) "${match.groupValues[1].lowercase()}$digits" else null
+    }
+    for (match in VIDEO_URL_CANDIDATE_PATTERN.findAll(text)) {
+        parseVideoIdFromUrl(match.value)?.let { return it }
+    }
+    return null
+}
+
+private fun parseVideoIdFromUrl(rawCandidate: String): String? {
+    val cleaned = rawCandidate.trimEnd { it in VIDEO_URL_TRAILING_PUNCTUATION }
+    val withScheme = if (cleaned.startsWith("http://", ignoreCase = true) ||
+        cleaned.startsWith("https://", ignoreCase = true)
+    ) cleaned else "https://$cleaned"
+    val url = withScheme.toHttpUrlOrNull() ?: return null
+    if (url.scheme !in setOf("https", "http") || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+        url.port != if (url.isHttps) 443 else 80
+    ) return null
+    val rawId = when (url.host.lowercase()) {
+        in VIDEO_WATCH_HOSTS -> VIDEO_WATCH_PATH_PATTERN.matchEntire(url.encodedPath)?.groupValues?.getOrNull(1)
+        in VIDEO_SHORT_HOSTS -> VIDEO_SHORT_PATH_PATTERN.matchEntire(url.encodedPath)?.groupValues?.getOrNull(1)
+        else -> null
+    } ?: return null
+    val normalized = rawId.lowercase()
+    val digits = normalized.removePrefix("sm").removePrefix("nm").removePrefix("so")
+    return normalized.takeIf { digits.toLongOrNull() != null }
+}
+
 private fun JsonObject.toVideo(): Video? {
     if (boolean("isMuted") == true || boolean("requireSensitiveMasking") == true) return null
     val id = text("id")?.takeIf { videoIdPattern.matches(it) } ?: return null

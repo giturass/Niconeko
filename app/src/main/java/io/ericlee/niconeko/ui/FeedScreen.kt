@@ -656,7 +656,7 @@ private fun HomeSearchTrigger(onClick: () -> Unit) {
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
             ) {
                 Text(
-                    text = "找兴趣",
+                    text = "sm直达",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,

@@ -124,4 +124,70 @@ class VideoSearchRepositoryTest {
             assertTrue(error.message.orEmpty().contains("无法读取"))
         }
     }
+
+    @Test fun `direct video id and official share links are parsed while keywords and hostile urls are rejected`() {
+        val accepted = listOf(
+            "sm9" to "sm9",
+            " SM9 " to "sm9",
+            "　sm43891948\n" to "sm43891948",
+            "nm12345" to "nm12345",
+            "So43891948" to "so43891948",
+            "https://www.nicovideo.jp/watch/sm9" to "sm9",
+            "https://www.nicovideo.jp/watch/sm9?ref=pc_watch_description#top" to "sm9",
+            "https://nicovideo.jp/watch/SO43891948/" to "so43891948",
+            "https://sp.nicovideo.jp/watch/sm43891948?cp_in=wt_srch" to "sm43891948",
+            "http://m.nicovideo.jp/watch/nm12345" to "nm12345",
+            "https://embed.nicovideo.jp/watch/sm9" to "sm9",
+            "https://www.nicovideo.jp/watch/1517892989" to "1517892989",
+            "https://nico.ms/sm9" to "sm9",
+            "https://nico.ms/sm9?ref=androidapp_other" to "sm9",
+            "https://www.nico.ms/nm12345/" to "nm12345",
+            "https://nico.ms/1517892989" to "1517892989",
+            "nico.ms/sm9" to "sm9",
+            "www.nicovideo.jp/watch/sm9?ref=share" to "sm9",
+            "新・豪血寺一族 -煩悩解放 - レッツゴー！陰陽師\nhttps://www.nicovideo.jp/watch/sm9" to "sm9",
+            "【初音ミク】メルト https://nico.ms/sm1715919?ref=androidapp_other #sm1715919 #ニコニコ動画" to "sm1715919",
+            "看看这个视频https://sp.nicovideo.jp/watch/sm9！" to "sm9",
+            "「動画」(https://www.nicovideo.jp/watch/sm9)" to "sm9",
+            "推荐 nico.ms/sm9 很好看" to "sm9",
+            "参考 https://example.com 和 https://nico.ms/sm9." to "sm9",
+        )
+        for ((input, expected) in accepted) {
+            assertEquals(input, expected, parseDirectVideoId(input))
+        }
+
+        val rejected = listOf(
+            "",
+            "   ",
+            "初音ミク",
+            "2026",
+            "1517892989",
+            "sm9 音MAD",
+            "sm0",
+            "sm01",
+            "sm9223372036854775808",
+            "lv351975792",
+            "ch2640001",
+            "https://nico.ms/lv351975792",
+            "https://live.nicovideo.jp/watch/lv351975792",
+            "https://nico.ms/ch2640001",
+            "https://www.nicovideo.jp/user/12345",
+            "https://www.nicovideo.jp/search?q=sm9",
+            "https://evil.example/watch/sm9",
+            "https://evil.example/nico.ms/sm9",
+            "https://evil.example/redirect?url=https://nico.ms/sm9",
+            "https://www.nicovideo.jp.evil.example/watch/sm9",
+            "https://evil@www.nicovideo.jp/watch/sm9",
+            "https://www.nicovideo.jp:8443/watch/sm9",
+            "https://www.nicovideo.jp/watch/sm9/extra",
+            "https://www.nicovideo.jp/watch/%73m9",
+            "https://www.nicovideo.jp/watch/sm0",
+            "https://www.nicovideo.jp/watch/sm9223372036854775808",
+            "evil.example/nico.ms/sm9",
+            "sm9\u0000",
+        )
+        for (input in rejected) {
+            assertNull(input, parseDirectVideoId(input))
+        }
+    }
 }

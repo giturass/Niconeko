@@ -449,6 +449,16 @@ fun NicoApp(
     val openLive: (LiveProgram) -> Unit = { program ->
         openVideo(program.toPlaybackItem())
     }
+    val searchVideo: (String) -> Unit = { input ->
+        val id = parseDirectVideoId(input)
+        if (id == null) model.search(input)
+        else openVideo(Video(id, id, "", countsKnown = false))
+    }
+    val searchVideoAll: (String) -> Unit = { input ->
+        val id = parseDirectVideoId(input)
+        if (id == null) model.searchAll(input)
+        else openVideo(Video(id, id, "", countsKnown = false))
+    }
     val searchLive: (String) -> Unit = { input ->
         val id = parseLiveProgramId(input)
         if (id == null) model.searchLive(input)
@@ -683,8 +693,8 @@ fun NicoApp(
                                                 else
                                                 FeedScreen(
                                                     searchMode = searching, feed = if (searching) searchFeed else homeFeed,
-                                                    favorites = favorites, onSearch = model::search,
-                                                    onSearchAll = { q -> model.searchAll(q) },
+                                                    favorites = favorites, onSearch = searchVideo,
+                                                    onSearchAll = searchVideoAll,
                                                     onCategory = model::selectSearchCategory,
                                                     onSort = model::selectSearchSort,
                                                     onRefresh = if (searching) model::refreshSearch else model::refresh,
