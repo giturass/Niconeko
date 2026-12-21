@@ -21,7 +21,6 @@ data class CreatorProfileState(
     val error: String? = null,
     val totalCount: Int = 0,
     val hasMore: Boolean = false,
-    val unsupported: Boolean = false,
 )
 
 class CreatorProfileController(
@@ -40,10 +39,6 @@ class CreatorProfileController(
     fun refresh() {
         cancel()
         nextPage = null
-        if (creator.type != CreatorType.User) {
-            mutableState.value = CreatorProfileState(profile = CreatorProfile(creator), unsupported = true)
-            return
-        }
         mutableState.update { it.copy(loading = true, loadingMore = false, error = null, hasMore = false) }
         retryProfile()
         val current = generation
@@ -51,7 +46,6 @@ class CreatorProfileController(
     }
 
     fun retryProfile() {
-        if (creator.type != CreatorType.User) return
         profileJob?.cancel()
         val profileRequest = ++profileGeneration
         mutableState.update { it.copy(profileLoading = true, profileError = null) }
@@ -65,7 +59,7 @@ class CreatorProfileController(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (generation == current && profileGeneration == profileRequest) mutableState.update {
-                    it.copy(profileLoading = false, profileError = error.readableMessage())
+                    it.copy(profileLoading = false, profileError = error.readableMessage(creator.type))
                 }
             }
         }
@@ -102,11 +96,12 @@ class CreatorProfileController(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
             if (generation == current) mutableState.update {
-                it.copy(loading = false, loadingMore = false, error = error.readableMessage())
+                it.copy(loading = false, loadingMore = false, error = error.readableMessage(creator.type))
             }
         }
     }
 }
 
-private fun Exception.readableMessage() =
-    if (this is CreatorException) message.orEmpty() else "UP 主主页连接失败，请检查网络后重试。"
+private fun Exception.readableMessage(type: CreatorType) =
+    if (this is CreatorException) message.orEmpty()
+    else "${if (type == CreatorType.Channel) "频道主页" else "UP 主主页"}连接失败，请检查网络后重试。"

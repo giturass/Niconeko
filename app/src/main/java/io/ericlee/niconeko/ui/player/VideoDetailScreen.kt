@@ -228,8 +228,6 @@ fun VideoDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     item(key = "author") {
-                        if (video.isLive) Text("直播", color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelMedium)
                         CreatorPanel(displayVideo, creator, follow, onToggleFollow, onRefreshFollow, onLogin, onOpenCreator)
                     }
                     item(key = "title") {

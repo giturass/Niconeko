@@ -114,7 +114,7 @@ fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationMod
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             TextButton(onClick = controller::retryProfile) { Text("重试个人资料") }
                         }
-                        if (!state.unsupported) Text("投稿", style = MaterialTheme.typography.titleMedium,
+                        Text("投稿", style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -124,10 +124,9 @@ fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationMod
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     when {
-                        state.unsupported -> EmptyPanel(NicoSymbol.Tv, "频道投稿页暂未接入", "可返回视频继续观看。")
                         state.loading -> Spacer(Modifier.height(48.dp))
                         state.error != null -> EmptyPanel(NicoSymbol.Tv, "投稿暂时无法加载", state.error.orEmpty()) {
-                            Button(onClick = if (state.videos.isEmpty()) controller::refresh else controller::loadMore) { Text("重试") }
+                            Button(onClick = if (state.hasMore) controller::loadMore else controller::refresh) { Text("重试") }
                         }
                         state.videos.isEmpty() && !state.hasMore -> EmptyPanel(NicoSymbol.Tv, "暂无公开投稿", "下拉刷新，稍后再来看看。")
                         state.hasMore -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {

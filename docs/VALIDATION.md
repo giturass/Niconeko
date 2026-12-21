@@ -1,6 +1,24 @@
 # 验证记录
 
-日期：2026-12-08。
+## 直播头像文字与频道投稿（2026-12-21）
+
+验证对象为基于 `74090f9bf4a98d7b8542dfea8346ff6a6eb6ef48` 的本次工作树改动：删除直播详情 UP 主头像上方的“直播”文字，频道主页接入官方投稿、分页和失败重试。协议见 [频道投稿](CREATOR_PROTOCOL.md#频道投稿2026-12-21)。
+
+- 使用仓库外 JVM 工具编译实际数据模型、网络客户端、Creator/Profile Repository、Controller 及对应测试；仅临时提供 Android 生成的 `BuildConfig.VERSION_NAME`。Kotlin 2.4.21、coroutines 1.11.0、jsoup 1.21.2；编译成功，29 项单测全部通过。
+- 编译、JUnit 与联网探针串行执行；Kotlin 显式 `-Xbackend-threads=1`，Java 内存上限 `-Xmx768m`。测试覆盖频道身份与请求头、跨服务页换算、坏条目、空页、去重、失败重试、刷新和取消后的旧响应隔离。
+- 使用真实 `CreatorProfileRepository` 请求官方频道 `2606432`，资料返回「中野TRF＠チャンネル」且头像存在；应用分页第 1、2 页各 24 条、互不重复，第 5 页 6 条，总数 102，下一页为空。所有返回视频的频道身份均匹配。此项为 JVM 官方接口与生产解析验证，探针注入带响应观察器的 OkHttpClient。
+- 对最终源码实际执行下列完整 Android 检查，18 秒后因 `SDK location not found` 在依赖解析阶段失败。未执行 Android 单测任务、Compose 编译、Lint 或 APK 打包；未进行真机界面与播放验收。
+
+```sh
+./gradlew --no-daemon --max-workers=1 \
+  -Dorg.gradle.jvmargs='-Xmx768m -Dfile.encoding=UTF-8' \
+  -Pkotlin.compiler.execution.strategy=in-process \
+  testDebugUnitTest lintDebug assembleDebug
+```
+
+`git diff --check` 通过。
+
+以下为历史验证记录，起始日期：2026-12-08。
 
 ## 真实接口
 
