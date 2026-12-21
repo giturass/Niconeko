@@ -117,16 +117,20 @@ fun VideoDetailScreen(
     val showChinese = autoTranslate
     var detailsExpanded by rememberSaveable(video.id) { mutableStateOf(false) }
     var reload by remember(video.id) { mutableIntStateOf(PlaybackService.currentReloadToken(video.id)) }
-    val commentBridge = remember(video.id, reload, sessionCookie) { PlayerCommentBridge() }
+    val commentBridge = remember(video.id, reload) { PlayerCommentBridge() }
     var showingComments by rememberSaveable(video.id) { mutableStateOf(false) }
     var relatedReload by remember(video.id) { mutableIntStateOf(0) }
     val relatedRepository = remember { RelatedVideosRepository() }
     var relatedState by remember(video.id) { mutableStateOf(RelatedVideosState(loading = !video.isLive)) }
+    var loadedRelatedKey by remember(video.id) { mutableStateOf<Triple<String, String?, Int>?>(null) }
     LaunchedEffect(video.id, video.isLive, sessionCookie, mini, inPictureInPicture, relatedReload) {
         if (video.isLive || mini || inPictureInPicture) return@LaunchedEffect
+        val requestKey = Triple(video.id, sessionCookie, relatedReload)
+        if (loadedRelatedKey == requestKey) return@LaunchedEffect
         relatedState = relatedState.copy(loading = true, error = null)
         try {
             val items = relatedRepository.load(video.id, sessionCookie)
+            loadedRelatedKey = requestKey
             relatedState = RelatedVideosState(videos = items, loading = false, error = null)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -184,8 +188,8 @@ fun VideoDetailScreen(
                 minOf(playerWidth * 9f / 16f, maxHeight * if (useTwoPane) 0.68f else 0.65f)
 
             val playerBlock: @Composable (Modifier) -> Unit = { playerModifier ->
-                // Metadata and settings changes never replace the active player.
-                key(video.id, reload, sessionCookie) {
+                // Metadata, settings, and startup account verification matching the active session never replace the player.
+                key(video.id, reload) {
                     NativePlayer(
                         videoId = video.id,
                         playbackVideo = video,

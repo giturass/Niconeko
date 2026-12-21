@@ -268,7 +268,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun logout() {
         accountJob?.cancel()
-        accountRepository.logout()
+        accountJob = viewModelScope.launch { accountRepository.logout() }
     }
     fun activatePage(page: AppPage) {
         activePage = page

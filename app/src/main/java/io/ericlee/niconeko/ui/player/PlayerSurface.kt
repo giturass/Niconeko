@@ -218,6 +218,7 @@ internal fun PlayerSurface(
             isPlaying = playing,
             settings = danmaku,
             modifier = Modifier.fillMaxSize(),
+            isLive = isLive,
             positionProvider = commentPositionProvider ?: { if (player.isReleased) progress.position else player.currentPosition },
             pausedPositionProvider = { progress.position },
             translateText = translateCommentText,

@@ -36,17 +36,21 @@ internal class PlaybackPositionStore(
         entries[videoId]?.positionMs?.coerceAtLeast(0L) ?: 0L
     }
 
-    fun put(videoId: String, positionMs: Long) = synchronized(lock) {
-        if (!videoIdPattern.matches(videoId)) return
-        ensureLoaded()
-        val normalized = positionMs.coerceAtLeast(0L)
-        if (normalized == 0L) {
-            if (entries.remove(videoId) != null) persistLocked()
-            return
+    fun put(videoId: String, positionMs: Long) {
+        synchronized(lock) {
+            if (!videoIdPattern.matches(videoId)) return
+            ensureLoaded()
+            val normalized = positionMs.coerceAtLeast(0L)
+            if (normalized == 0L) {
+                if (entries.remove(videoId) != null) persistLocked()
+                return
+            }
+            val existing = entries[videoId]
+            if (existing != null && existing.positionMs == normalized) return
+            entries[videoId] = SavedPlaybackPosition(videoId, normalized, now())
+            evictLocked()
+            persistLocked()
         }
-        entries[videoId] = SavedPlaybackPosition(videoId, normalized, now())
-        evictLocked()
-        persistLocked()
     }
 
     fun size(): Int = synchronized(lock) {

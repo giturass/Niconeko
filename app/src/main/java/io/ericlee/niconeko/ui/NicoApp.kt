@@ -65,32 +65,27 @@ import io.ericlee.niconeko.data.*
 import io.ericlee.niconeko.data.live.LiveProgram
 import io.ericlee.niconeko.data.live.parseLiveProgramId
 import io.ericlee.niconeko.data.live.toPlaybackItem
-import io.ericlee.niconeko.ui.live.LiveBrowseScreen
 import io.ericlee.niconeko.ui.components.*
-import io.ericlee.niconeko.ui.account.SocialRelationsScreen
-import io.ericlee.niconeko.ui.actions.FavoritePickerSheet
-import io.ericlee.niconeko.ui.actions.VideoActionLoginDialog
-import io.ericlee.niconeko.ui.actions.MyAccountScreen
-import io.ericlee.niconeko.ui.actions.AccountLibraryScreen
-import io.ericlee.niconeko.ui.history.WatchHistoryScreen
 import io.ericlee.niconeko.ui.notifications.NotificationAction
-import io.ericlee.niconeko.ui.notifications.NotificationsScreen
 import io.ericlee.niconeko.ui.notifications.NotificationTarget
 import io.ericlee.niconeko.ui.notifications.resolveNotificationAction
 import io.ericlee.niconeko.ui.creator.rememberCreator
 import io.ericlee.niconeko.ui.creator.CreatorPresentation
-import io.ericlee.niconeko.ui.creator.CreatorProfileScreen
 import io.ericlee.niconeko.ui.player.MINI_PLAYER_EDGE_MARGIN
-import io.ericlee.niconeko.ui.player.VideoDetailScreen
 import io.ericlee.niconeko.ui.player.floatingMiniPlayer
 import io.ericlee.niconeko.ui.player.rememberFloatingMiniPlayerState
 import io.ericlee.niconeko.ui.player.rememberPictureInPictureMode
 import io.ericlee.niconeko.data.player.PlaybackService
 import io.ericlee.niconeko.ui.theme.NicoTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val SaveableJson = Json { ignoreUnknownKeys = true }
+
+internal fun decodeSavedVideo(raw: String): Video? =
+    runCatching { SaveableJson.decodeFromString<Video>(raw) }.getOrNull()
 
 private enum class Destination(val label: String, val symbol: NicoSymbol) {
     Home("首页", NicoSymbol.Home), Ranking("榜单", NicoSymbol.Ranking),
@@ -229,19 +224,9 @@ fun NicoApp(
     onDeepLinkHandled: () -> Unit = {},
 ) {
     val settings by model.settings.collectAsStateWithLifecycle()
-    val homeFeed by model.feed.collectAsStateWithLifecycle()
-    val liveFeed by model.liveFeed.collectAsStateWithLifecycle()
-    val genres by model.genres.collectAsStateWithLifecycle()
-    val searchFeed by model.searchFeed.collectAsStateWithLifecycle()
-    val watchLater by model.watchLater.collectAsStateWithLifecycle()
-    val searchHistory by model.searchHistory.collectAsStateWithLifecycle()
     val stateHolder = rememberSaveableStateHolder()
-    val clearingTranslations by translationModel.clearingCache.collectAsStateWithLifecycle()
     val homeGrid = rememberLazyGridState()
     val searchGrid = rememberLazyGridState()
-    val favorites by model.favorites.collectAsStateWithLifecycle()
-    val favoriteIds = remember(favorites) { favorites.mapTo(HashSet(favorites.size)) { it.id } }
-    val watchLaterIds = remember(watchLater) { watchLater.mapTo(HashSet(watchLater.size)) { it.id } }
     var destination by rememberSaveable { mutableStateOf(Destination.Home) }
     var myPage by rememberSaveable { mutableStateOf(MyPage.Account) }
     var socialInitialTab by rememberSaveable { mutableStateOf(SocialTab.Following) }
@@ -252,9 +237,9 @@ fun NicoApp(
     var showLogin by remember { mutableStateOf(false) }
     var switchingTo by remember { mutableStateOf<String?>(null) }
     val account by model.account.collectAsStateWithLifecycle()
-    val accountSocial by model.accountSocial.collectAsStateWithLifecycle()
-    val socialRelations by model.socialRelations.collectAsStateWithLifecycle()
-    val notifications by model.notifications.collectAsStateWithLifecycle()
+    val hasUnreadNotifications by remember(model) {
+        model.notifications.map { it.hasUnread == true }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
     val openAccountLogin: () -> Unit = {
         if (account.savedAccounts.isNotEmpty()) showSwitcherSheet = true else showLogin = true
     }
@@ -265,12 +250,6 @@ fun NicoApp(
         }
     }
     LaunchedEffect(account.revision) { homeGrid.scrollToItem(0) }
-    val follow by model.follow.collectAsStateWithLifecycle()
-    val videoActions by model.videoActions.collectAsStateWithLifecycle()
-    val favoriteDialog by model.favoriteDialog.collectAsStateWithLifecycle()
-    val actionFeedback by model.actionFeedback.collectAsStateWithLifecycle()
-    val remoteLibrary by model.remoteLibrary.collectAsStateWithLifecycle()
-    val watchHistory by model.watchHistory.collectAsStateWithLifecycle()
     val actionSnackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val permissionPreferences = remember(context) { context.getSharedPreferences("niconeko_notification_ui", android.content.Context.MODE_PRIVATE) }
@@ -324,7 +303,7 @@ fun NicoApp(
     var minimized by rememberSaveable { mutableStateOf(false) }
     var bottomNavigationHeight by remember { mutableIntStateOf(0) }
     var selectedVideo by rememberSaveable { mutableStateOf(PlaybackService.currentVideo.value?.let { SaveableJson.encodeToString(it) }) }
-    val video = remember(selectedVideo) { selectedVideo?.let { runCatching { SaveableJson.decodeFromString<Video>(it) }.getOrNull() } }
+    val video = remember(selectedVideo) { selectedVideo?.let(::decodeSavedVideo) }
     var selectedProfile by rememberSaveable { mutableStateOf<String?>(null) }
     var profileReturnVideoId by rememberSaveable { mutableStateOf<String?>(null) }
     val profile = remember(selectedProfile) { selectedProfile?.let { runCatching { SaveableJson.decodeFromString<Creator>(it) }.getOrNull() } }
@@ -427,12 +406,6 @@ fun NicoApp(
         if (actionLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.setNotificationsForeground(true)
         onDispose { actionLifecycle.removeObserver(observer); model.setNotificationsForeground(false) }
     }
-    LaunchedEffect(actionFeedback) {
-        actionFeedback?.takeIf { !it.requiresLogin }?.let {
-            actionSnackbar.showSnackbar(it.message)
-            model.dismissFeedback()
-        }
-    }
     DisposableEffect(model) { onDispose {
         model.clearCreator(); model.selectVideoActions(null); model.selectRemoteLibrary(null); model.cancelLive()
         model.cancelHome(); model.cancelFollowedLive(); model.cancelWatchHistory()
@@ -443,7 +416,7 @@ fun NicoApp(
     val openVideo: (Video) -> Unit = {
         translationModel.cancelPending()
         profileReturnVideoId = null
-        selectedVideo = Json.encodeToString(it)
+        selectedVideo = SaveableJson.encodeToString(it)
         minimized = false
     }
     val openLive: (LiveProgram) -> Unit = { program ->
@@ -468,7 +441,7 @@ fun NicoApp(
         if (it.isValid) {
             translationModel.cancelPending()
             profileReturnVideoId = video?.takeIf { !minimized }?.id
-            selectedProfile = Json.encodeToString(it)
+            selectedProfile = SaveableJson.encodeToString(it)
             minimized = video != null
         }
     }
@@ -639,7 +612,7 @@ fun NicoApp(
                             Spacer(Modifier.height(40.dp))
                             Destination.entries.forEach { target ->
                                 NavigationRailItem(destination == target, { navigate(target) },
-                                    icon = { DestinationIcon(target, notifications.hasUnread == true) }, label = { Text(target.label) })
+                                    icon = { DestinationIcon(target, hasUnreadNotifications) }, label = { Text(target.label) })
                             }
                         }
                         Scaffold(
@@ -648,7 +621,7 @@ fun NicoApp(
                             bottomBar = {
                                 if (!expanded && showNavigation) FloatingNicoBottomBar(
                                     current = destination,
-                                    hasUnread = notifications.hasUnread == true,
+                                    hasUnread = hasUnreadNotifications,
                                     onSelect = navigate,
                                     modifier = Modifier.onSizeChanged { bottomNavigationHeight = it.height },
                                 )
@@ -668,81 +641,63 @@ fun NicoApp(
                             ) { activeKey ->
                                 stateHolder.SaveableStateProvider(activeKey) {
                                     when {
-                                        profile != null -> CreatorProfileScreen(profile, settings, translationModel, favorites, watchLater,
-                                            onBack = closeCreator, onOpen = openVideo,
-                                            onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
-                                            follow = follow, onToggleFollow = model::toggleFollow,
-                                            onRefreshFollow = model::refreshFollow, onLogin = openAccountLogin,
-                                            isSelf = profileIsSelf)
-                                        searching || destination == Destination.Home -> {
-                                            Column(Modifier.fillMaxSize()) {
-                                            androidx.compose.animation.AnimatedVisibility(visible = !searching) {
-                                                HomeHeader(homeLive,
-                                                    onVideo = { translationModel.cancelPending(); homeLive = false },
-                                                    onLive = { translationModel.cancelPending(); homeLive = true },
-                                                    onAccount = { showAccountSheet = true }, avatarUrl = account.profile?.avatarUrl)
-                                            }
-                                            AnimatedContent(
-                                                targetState = !searching && homeLive,
-                                                transitionSpec = { fadeIn(pageEffectsSpec) togetherWith fadeOut(pageEffectsSpec) },
-                                                label = "homeFeedModeTransition",
-                                            ) { showLive ->
-                                                if (showLive) LiveBrowseScreen(liveFeed, settings, translationModel,
-                                                    onRefresh = model::refreshLive, onLoadMore = model::loadMoreLive,
-                                                    onSearch = searchLive, onOpen = openLive)
-                                                else
-                                                FeedScreen(
-                                                    searchMode = searching, feed = if (searching) searchFeed else homeFeed,
-                                                    favorites = favorites, onSearch = searchVideo,
-                                                    onSearchAll = searchVideoAll,
-                                                    onCategory = model::selectSearchCategory,
-                                                    onSort = model::selectSearchSort,
-                                                    onRefresh = if (searching) model::refreshSearch else model::refresh,
-                                                    onLoadMore = if (searching) model::loadMoreSearch else model::loadMore,
-                                                    onOpen = openVideo, onSave = model::toggleFavorite,
-                                                    onGoSearch = { searching = true },
-                                                    settings = settings, translationModel = translationModel,
-                                                    watchLater = watchLater, onQueue = model::toggleWatchLater,
-                                                    searches = searchHistory, onClearSearches = model::clearSearchHistory,
-                                                    gridState = if (searching) searchGrid else homeGrid,
-                                                    onBack = { searching = false },
-                                                    genres = genres, onRetryGenres = model::refreshGenres,
-                                                    recommendations = !searching,
-                                                )
-                                            }
-                                            }
-                                        }
-                                        destination == Destination.My && myPage == MyPage.Settings -> SettingsScreen(
+                                        profile != null -> CreatorProfilePageHost(
+                                            model = model,
+                                            translationModel = translationModel,
+                                            profile = profile,
                                             settings = settings,
-                                            onTheme = model::setThemeMode,
-                                            onDynamic = model::setDynamicColor,
-                                            onTranslate = model::setAutoTranslate,
-                                            onTranslateComments = model::setTranslateComments,
-                                            onTranslateOutgoingToJapanese = model::setTranslateOutgoingToJapanese,
-                                            onCompact = model::setCompactCards,
-                                            onTranslationApi = model::setTranslationApi,
-                                            onTestTranslationApi = translationModel::testApiConnection,
-                                            onClearTranslations = translationModel::clearCache,
-                                            clearingTranslations = clearingTranslations,
+                                            isSelf = profileIsSelf,
+                                            onBack = closeCreator,
+                                            onOpen = openVideo,
+                                            onLogin = openAccountLogin,
+                                        )
+                                        searching || destination == Destination.Home -> HomeOrSearchPageHost(
+                                            model = model,
+                                            translationModel = translationModel,
+                                            settings = settings,
+                                            account = account,
+                                            searching = searching,
+                                            homeLive = homeLive,
+                                            homeGrid = homeGrid,
+                                            searchGrid = searchGrid,
+                                            onHomeLiveChange = { homeLive = it },
+                                            onOpenAccountSheet = { showAccountSheet = true },
+                                            onOpenVideo = openVideo,
+                                            onOpenLive = openLive,
+                                            onSearchVideo = searchVideo,
+                                            onSearchVideoAll = searchVideoAll,
+                                            onSearchLive = searchLive,
+                                            onGoSearch = { searching = true },
+                                            onExitSearch = { searching = false },
+                                        )
+                                        destination == Destination.My && myPage == MyPage.Settings -> SettingsPageHost(
+                                            model = model,
+                                            translationModel = translationModel,
+                                            settings = settings,
                                             onBack = { myPage = MyPage.Account },
                                         )
-                                        destination == Destination.My && myPage == MyPage.History -> WatchHistoryScreen(
-                                            state = watchHistory, account = account, settings = settings,
-                                            translationModel = translationModel, favorites = favorites, watchLater = watchLater,
-                                            onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
-                                            onRefresh = model::refreshWatchHistory, onLoadMore = model::loadMoreWatchHistory,
-                                            onOpen = openVideo, onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
+                                        destination == Destination.My && myPage == MyPage.History -> WatchHistoryPageHost(
+                                            model = model,
+                                            translationModel = translationModel,
+                                            account = account,
+                                            settings = settings,
+                                            onBack = { myPage = MyPage.Account },
+                                            onLogin = openAccountLogin,
+                                            onOpen = openVideo,
                                         )
-                                        destination == Destination.My && myPage == MyPage.Notifications -> NotificationsScreen(
-                                            state = notifications, account = account, notificationsAllowed = notificationsAllowed,
-                                            autoTranslate = settings.autoTranslate, translationModel = translationModel,
-                                            onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
-                                            onRefresh = model::refreshNotifications, onLoadMore = model::loadMoreNotifications,
-                                            onMarkRead = model::markNotificationRead,
-                                            onOpenTarget = openNotification, onRequestPermission = requestNotificationPermission,
+                                        destination == Destination.My && myPage == MyPage.Notifications -> NotificationsPageHost(
+                                            model = model,
+                                            translationModel = translationModel,
+                                            account = account,
+                                            notificationsAllowed = notificationsAllowed,
+                                            autoTranslate = settings.autoTranslate,
+                                            onBack = { myPage = MyPage.Account },
+                                            onLogin = openAccountLogin,
+                                            onOpenTarget = openNotification,
+                                            onRequestPermission = requestNotificationPermission,
                                         )
-                                        destination == Destination.My && myPage == MyPage.Social -> SocialRelationsScreen(
-                                            state = socialRelations,
+                                        destination == Destination.My && myPage == MyPage.Social -> SocialRelationsPageHost(
+                                            model = model,
                                             account = account,
                                             onBack = { myPage = MyPage.Account },
                                             onLogin = openAccountLogin,
@@ -750,26 +705,23 @@ fun NicoApp(
                                                 socialInitialTab = tab
                                                 model.selectSocialTab(tab)
                                             },
-                                            onRefresh = model::refreshSocialRelations,
-                                            onLoadMore = model::loadMoreSocialRelations,
-                                            onUnfollow = model::unfollowRelation,
-                                            onToggleFollow = model::toggleFollowRelation,
                                             onOpenCreator = openCreator,
-                                            onDismissActionError = model::dismissSocialActionError,
                                         )
-                                        destination == Destination.My && myPage != MyPage.Account -> AccountLibraryScreen(
-                                            kind = myPage.name, state = remoteLibrary,
-                                            account = account, settings = settings, translationModel = translationModel,
-                                            favorites = favorites, watchLater = watchLater,
-                                            onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
-                                            onRefresh = model::refreshRemoteLibrary, onLoadMore = model::loadMoreRemoteLibrary,
-                                            onSelectList = model::selectLibraryList, onOpen = openVideo,
-                                            onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
-                                            onDeleteList = model::deleteFavoriteList,
+                                        destination == Destination.My && myPage != MyPage.Account -> AccountLibraryPageHost(
+                                            model = model,
+                                            translationModel = translationModel,
+                                            kind = myPage.name,
+                                            account = account,
+                                            settings = settings,
+                                            onBack = { myPage = MyPage.Account },
+                                            onLogin = openAccountLogin,
+                                            onOpen = openVideo,
                                         )
-                                        destination == Destination.My -> MyAccountScreen(account, accountSocial,
-                                            onLogin = openAccountLogin, onLogout = model::logout,
-                                            onRefreshSocial = model::refreshAccountSocial,
+                                        destination == Destination.My -> MyAccountPageHost(
+                                            model = model,
+                                            account = account,
+                                            hasUnread = hasUnreadNotifications,
+                                            onLogin = openAccountLogin,
                                             onOpenProfile = openSelfProfile,
                                             onOpenFollowers = { openSocialRelations(SocialTab.Followers) },
                                             onOpenFollowing = { openSocialRelations(SocialTab.Following) },
@@ -777,13 +729,25 @@ fun NicoApp(
                                             onHistory = { myPage = MyPage.History },
                                             onFavorites = { myPage = MyPage.Favorites },
                                             onWatchLater = { myPage = MyPage.WatchLater },
-                                            onSettings = { myPage = MyPage.Settings }, hasUnread = notifications.hasUnread == true)
-                                        destination == Destination.Ranking -> RankingScreen(model, settings, translationModel, favorites, watchLater, openVideo,
-                                            onSearch = { searching = true })
-                                        destination == Destination.Activity -> ActivityScreen(model, settings, translationModel, favorites, watchLater, openVideo,
+                                            onSettings = { myPage = MyPage.Settings },
+                                        )
+                                        destination == Destination.Ranking -> RankingPageHost(
+                                            model = model,
+                                            settings = settings,
+                                            translationModel = translationModel,
+                                            onOpenVideo = openVideo,
+                                            onSearch = { searching = true },
+                                        )
+                                        destination == Destination.Activity -> ActivityPageHost(
+                                            model = model,
+                                            settings = settings,
+                                            translationModel = translationModel,
+                                            onOpenVideo = openVideo,
                                             onOpenLive = openLive,
-                                            onLogin = openAccountLogin, onSearch = { searching = true }, onOpenCreator = openCreator)
-
+                                            onLogin = openAccountLogin,
+                                            onSearch = { searching = true },
+                                            onOpenCreator = openCreator,
+                                        )
                                     }
                                 }
                             }
@@ -793,7 +757,11 @@ fun NicoApp(
                 if (video != null) {
                     // Keep this call site alive when the detail shrinks; the PlayerView never moves owners.
                     val miniShape = MaterialTheme.shapes.medium
-                    VideoDetailScreen(video, video.id in favoriteIds,
+                    VideoDetailHost(
+                        model = model,
+                        translationModel = translationModel,
+                        video = video,
+                        settings = settings,
                         modifier = if (mini) Modifier
                             .floatingMiniPlayer(
                                 state = miniPlayerState,
@@ -814,28 +782,17 @@ fun NicoApp(
                             )
                         else Modifier.fillMaxSize(),
                         minimized = mini,
+                        retainExistingSession = video.id == restoredVideoId && account.revision == 0L,
+                        creator = creator ?: CreatorPresentation(),
                         onExpand = { minimized = false },
                         onCloseMini = { PlaybackService.stopPlayback(context); selectedVideo = null; minimized = false },
                         onBack = { minimized = true },
-                        onToggleFavorite = { model.toggleFavorite(video) },
-                        actionState = videoActions[video.id],
-                        onToggleLike = { model.toggleLike(video) },
-                        onRefreshActions = { model.refreshVideoActions(video) },
-                        translationModel = translationModel, autoTranslate = settings.autoTranslate,
-                        translateComments = settings.translateComments,
-                        translateOutgoingToJapanese = settings.translateOutgoingToJapanese,
-                        isWatchLater = video.id in watchLaterIds,
-                        onToggleWatchLater = { model.toggleWatchLater(video) },
-                        sessionCookie = model.sessionCookie(),
-                        retainExistingSession = video.id == restoredVideoId && account.revision == 0L,
-                        creator = creator ?: CreatorPresentation(), follow = follow,
-                        onToggleFollow = model::toggleFollow, onRefreshFollow = model::refreshFollow,
                         onLogin = openAccountLogin,
                         onOpenCreator = openCreator,
                         onLiveMetadata = { updated ->
-                            val current = selectedVideo?.let { Json.decodeFromString<Video>(it) }
+                            val current = selectedVideo?.let(::decodeSavedVideo)
                             if (current != null && current.id == updated.id && current.isLive) {
-                                selectedVideo = Json.encodeToString(updated)
+                                selectedVideo = SaveableJson.encodeToString(updated)
                             }
                         },
                         onLiveEnded = {
@@ -857,12 +814,15 @@ fun NicoApp(
                         bottom = if (video == null || mini) maxOf(navigationHeight, systemBottom) + 16.dp else 16.dp))
             }
         }
-        if (showAccountSheet) ProfileSheet(account, { showAccountSheet = false },
-            onLogin = { showAccountSheet = false; openAccountLogin() }, onLogout = model::logout,
-            social = accountSocial, onRefreshSocial = model::refreshAccountSocial,
+        if (showAccountSheet) ProfileSheetHost(
+            model = model,
+            account = account,
+            onDismiss = { showAccountSheet = false },
+            onLogin = { showAccountSheet = false; openAccountLogin() },
             onOpenProfile = { showAccountSheet = false; openSelfProfile() },
             onOpenFollowers = { showAccountSheet = false; openSocialRelations(SocialTab.Followers) },
-            onOpenFollowing = { showAccountSheet = false; openSocialRelations(SocialTab.Following) })
+            onOpenFollowing = { showAccountSheet = false; openSocialRelations(SocialTab.Following) },
+        )
         if (showSwitcherSheet) AccountSwitcherSheet(account, {
                 if (switchingTo != null) model.cancelLogin()
                 switchingTo = null
@@ -873,15 +833,7 @@ fun NicoApp(
                 if (account.hasSession && userId == account.profile?.userId) showSwitcherSheet = false
                 else { switchingTo = userId; model.switchAccount(userId) }
             }, onLogout = { switchingTo = null; model.logout() })
-        favoriteDialog?.let { picker ->
-            FavoritePickerSheet(picker, model::toggleFavoriteList, model::createFavoriteList,
-                onDeleteList = model::deleteFavoriteList,
-                onRetry = { model.toggleFavorite(picker.video) }, onDismiss = model::dismissFavoriteDialog)
-        }
-        actionFeedback?.takeIf { it.requiresLogin }?.let { feedback ->
-            VideoActionLoginDialog(feedback,
-                onLogin = { model.dismissFeedback(); model.dismissFavoriteDialog(); openAccountLogin() },
-                onDismiss = model::dismissFeedback)
-        }
+        FavoriteDialogHost(model)
+        ActionFeedbackHost(model, actionSnackbar, openAccountLogin)
     }
 }

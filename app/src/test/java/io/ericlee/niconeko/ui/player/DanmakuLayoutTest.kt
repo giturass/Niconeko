@@ -193,4 +193,73 @@ class DanmakuLayoutTest {
         )
         assertEquals(listOf("頻出B", "頻出D"), selected)
     }
+
+    @Test fun `incremental live layouter only measures new comments and keeps active lanes stable after eviction`() {
+        val measuredTexts = mutableListOf<String>()
+        val layouter = IncrementalDanmakuLayouter(
+            blockedWords = emptySet(),
+            density = 1f,
+            viewportWidth = 800f,
+            lanes = 4,
+            textSize = 24f,
+        )
+        val initial = listOf(
+            DanmakuComment("c1", "first", 1_000L, emptyList()),
+            DanmakuComment("c2", "second", 1_100L, emptyList()),
+            DanmakuComment("c3", "third", 1_200L, emptyList()),
+        )
+        val firstLayout = layouter.update(initial, measureWidth = { measuredTexts += it; it.length * 14f })
+        assertEquals(listOf("first", "second", "third"), measuredTexts)
+        val laneByIdBefore = firstLayout.associate { it.id to it.lane }
+
+        measuredTexts.clear()
+        // Evict c1 from head and append c4; existing comments must not be remeasured or jump lanes.
+        val updated = listOf(
+            initial[1],
+            initial[2],
+            DanmakuComment("c4", "fourth", 50_000L, emptyList()),
+        )
+        val secondLayout = layouter.update(updated, measureWidth = { measuredTexts += it; it.length * 14f })
+        assertEquals(listOf("fourth"), measuredTexts)
+        val laneByIdAfter = secondLayout.associate { it.id to it.lane }
+        assertEquals(laneByIdBefore["c2"], laneByIdAfter["c2"])
+        assertEquals(laneByIdBefore["c3"], laneByIdAfter["c3"])
+        assertTrue("c4" in laneByIdAfter)
+        assertFalse("c1" in laneByIdAfter)
+    }
+
+    @Test fun `scroll tracker prevents horizontal jumps when translation changes width mid flight`() {
+        val tracker = DanmakuScrollTracker()
+        val viewport = 1000f
+        val duration = 7000f
+        val key = 42L
+
+        tracker.beginFrame(viewport, duration, 12_000L)
+        val xBeforeSwap = tracker.resolveX(key, viewport, duration, elapsedMs = 2000f, drawWidth = 360f)
+        tracker.endFrame()
+
+        // Translation arrives next frame with a much shorter width: x must remain continuous without jumping right.
+        tracker.beginFrame(viewport, duration, 12_016L)
+        val xShorter = tracker.resolveX(key, viewport, duration, elapsedMs = 2016f, drawWidth = 90f)
+        tracker.endFrame()
+        val expectedStep = ((viewport + 360f) / duration) * 16f
+        assertEquals(xBeforeSwap - expectedStep, xShorter, 0.01f)
+
+        // Translation arrives with a longer width: x must still be continuous at the swap frame and exit off-screen by duration.
+        val keyLong = 99L
+        tracker.beginFrame(viewport, duration, 22_000L)
+        val xLongStart = tracker.resolveX(keyLong, viewport, duration, elapsedMs = 2000f, drawWidth = 100f)
+        tracker.endFrame()
+
+        tracker.beginFrame(viewport, duration, 22_016L)
+        val xLongSwap = tracker.resolveX(keyLong, viewport, duration, elapsedMs = 2016f, drawWidth = 450f)
+        tracker.endFrame()
+        val expectedLongStep = ((viewport + 100f) / duration) * 16f
+        assertEquals(xLongStart - expectedLongStep, xLongSwap, 0.01f)
+
+        tracker.beginFrame(viewport, duration, 27_000L)
+        val xLongEnd = tracker.resolveX(keyLong, viewport, duration, elapsedMs = duration, drawWidth = 450f)
+        tracker.endFrame()
+        assertEquals(-450f, xLongEnd, 0.5f)
+    }
 }

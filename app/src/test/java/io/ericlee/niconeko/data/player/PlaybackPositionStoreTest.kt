@@ -59,7 +59,20 @@ class PlaybackPositionStoreTest {
         assertEquals(0L, store.get("sm9"))
     }
 
+    @Test
+    fun unchangedPositionSkipsRedundantPreferenceWrites() {
+        val prefs = InMemoryPrefs()
+        val store = PlaybackPositionStore(prefs, maxEntries = 5, now = { 100L })
+        store.put("sm9", 15_000L)
+        val writesAfterFirst = prefs.applyCount
+        store.put("sm9", 15_000L)
+        assertEquals(writesAfterFirst, prefs.applyCount)
+        store.put("sm9", 20_000L)
+        assertEquals(writesAfterFirst + 1, prefs.applyCount)
+    }
+
     private class InMemoryPrefs : SharedPreferences {
+        var applyCount = 0
         private val map = LinkedHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = LinkedHashMap(map)
         override fun getString(key: String?, defValue: String?): String? = map[key] as? String ?: defValue
@@ -85,6 +98,7 @@ class PlaybackPositionStoreTest {
             override fun clear() = apply { clearAll = true }
             override fun commit(): Boolean { apply(); return true }
             override fun apply() {
+                applyCount++
                 if (clearAll) map.clear()
                 removals.forEach { map.remove(it) }
                 updates.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }

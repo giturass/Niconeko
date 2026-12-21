@@ -25,6 +25,11 @@ import io.ericlee.niconeko.data.account.EncryptedSessionStore
 import io.ericlee.niconeko.data.account.SessionSnapshotCodec
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -53,7 +58,11 @@ class SystemNotifications(context: Context) {
     fun foregroundActive(active: Boolean) = synchronized(lock) { foreground = active }
 
     /** Called only with the application model's remotely verified current identity. */
-    fun accountChanged(userId: String?, revision: Long) = synchronized(lock) {
+    fun accountChanged(userId: String?, revision: Long) {
+        ioScope.launch { accountChangedSync(userId, revision) }
+    }
+
+    private fun accountChangedSync(userId: String?, revision: Long) = synchronized(lock) {
         val validId = userId?.takeIf { it.toLongOrNull()?.let { n -> n > 0 } == true }
         if (preferences.getString(KEY_USER, null) == validId && preferences.getLong(KEY_REVISION, -1) == revision) return@synchronized
         val work = WorkManager.getInstance(context)
@@ -65,12 +74,20 @@ class SystemNotifications(context: Context) {
         if (!disabledInProcess) schedule()
     }
 
-    fun permissionChanged() = synchronized(lock) {
+    fun permissionChanged() {
+        ioScope.launch { permissionChangedSync() }
+    }
+
+    private fun permissionChangedSync() = synchronized(lock) {
         if (permissionAvailable()) schedule() else WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
     }
 
     /** Foreground data establishes the same deduplication baseline as a background sync. */
-    fun deliver(userId: String, messages: List<SystemNotificationMessage>) = synchronized(lock) {
+    fun deliver(userId: String, messages: List<SystemNotificationMessage>) {
+        ioScope.launch { deliverSync(userId, messages) }
+    }
+
+    private fun deliverSync(userId: String, messages: List<SystemNotificationMessage>) = synchronized(lock) {
         if (disabledInProcess || preferences.getString(KEY_USER, null) != userId) return@synchronized
         observeAndDeliver(userId, messages)
     }
@@ -161,6 +178,8 @@ class SystemNotifications(context: Context) {
         private const val MAX_ALERTS_PER_SYNC = 5
         private const val MAX_ACTIVE_ALERTS = 8
         private val lock = Any()
+        @OptIn(ExperimentalCoroutinesApi::class)
+        private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
         private var foreground = false
         private var disabledInProcess = false
         private fun tag(userId: String) = "$TAG_PREFIX$userId"

@@ -583,6 +583,30 @@ class AccountRepositoryTest {
         }
     }
 
+    @Test fun `logout executes credential persistence off the calling thread`() = runBlocking {
+        MockWebServer().use { server ->
+            val callerThread = Thread.currentThread()
+            var clearThread: Thread? = null
+            var stored: String? = null
+            val store = object : SessionStore {
+                override fun read(): String? = stored
+                override fun write(session: String) { stored = session }
+                override fun clear() {
+                    clearThread = Thread.currentThread()
+                    stored = null
+                }
+            }
+            val repository = AccountRepository(store, AccountService(server.url("/")))
+            server.enqueue(MockResponse().setBody(PROFILE))
+            repository.completeLogin(TEST_SESSION)
+            repository.logout()
+            assertNotNull(clearThread)
+            assertNotSame(callerThread, clearThread)
+            assertFalse(repository.state.value.hasSession)
+            assertNull(stored)
+        }
+    }
+
     @Test fun `malformed profile does not turn into a login or reveal response bodies`() {
         for (body in listOf("<html>$TEST_SESSION</html>", """{"meta":{"status":200},"data":{"userId":"abc","nickname":"n"}}""")) {
             val error = runCatching { parseAccountResponse(200, body) }.exceptionOrNull()
