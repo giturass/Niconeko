@@ -111,7 +111,9 @@ class TranslationRepository(
             maxTokens = 64,
         )
         val request = buildChatRequest(targetEndpoint, normalized, payload)
-        parseTranslation(client.newCall(request).awaitBody(normalized))
+        requests.withLock {
+            parseTranslation(client.newCall(request).awaitBody(normalized))
+        }
     }
 
     /** Non-blocking memory cache lookup so UI can show cached translations without queueing work. */
@@ -200,8 +202,11 @@ class TranslationRepository(
         }
     }
 
-    suspend fun clearCache() = withContext(Dispatchers.IO) {
-        requests.withLock { cache.clear() }
+    suspend fun clearCache() {
+        cache.clearMemoryAndBumpGeneration()
+        withContext(Dispatchers.IO) {
+            requests.withLock { cache.clear() }
+        }
     }
 
     private suspend fun translatePart(text: String, target: TranslationTarget): String {
@@ -477,6 +482,7 @@ internal class TranslationCache(private val directory: File, private val maxEntr
     private val memoryLock = Any()
     private val diskLock = Any()
     private val memory = LinkedHashMap<String, String>(32, 0.75f, true)
+    private var clearGeneration = 0L
     private var diskIndex: LinkedHashMap<String, Long>? = null
     private var diskTotalBytes = 0L
     private val json = Json { ignoreUnknownKeys = true }
@@ -502,7 +508,10 @@ internal class TranslationCache(private val directory: File, private val maxEntr
 
     fun get(source: String, target: TranslationTarget = TranslationTarget.Chinese): String? {
         val mKey = memoryKey(source, target)
-        synchronized(memoryLock) { memory[mKey] }?.let { return it }
+        val startGeneration = synchronized(memoryLock) {
+            memory[mKey]?.let { return it }
+            clearGeneration
+        }
         val fileName = key(source, target) + ".json"
         val translated = synchronized(diskLock) {
             // Fast negative check when the disk index is already loaded to avoid stat syscalls.
@@ -518,6 +527,7 @@ internal class TranslationCache(private val directory: File, private val maxEntr
             entry.translated
         } ?: return null
         synchronized(memoryLock) {
+            if (clearGeneration != startGeneration) return null
             memory[mKey] = translated
             trimMemoryLocked()
         }
@@ -558,15 +568,21 @@ internal class TranslationCache(private val directory: File, private val maxEntr
         }
     }
 
-    fun clear() {
+    fun clearMemoryAndBumpGeneration() {
         synchronized(memoryLock) {
+            clearGeneration += 1
             memory.clear()
         }
+    }
+
+    fun clear() {
+        clearMemoryAndBumpGeneration()
         synchronized(diskLock) {
             diskIndex = null
             diskTotalBytes = 0L
             directory.listFiles()?.forEach { it.delete() }
         }
+        clearMemoryAndBumpGeneration()
     }
 
     private fun ensureDiskIndexLocked(): LinkedHashMap<String, Long> {

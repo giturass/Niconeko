@@ -339,4 +339,31 @@ class TranslationCoordinatorTest {
         assertEquals("zh:a", coordinator.stateFor("a").value?.translated)
         assertEquals("zh:b", coordinator.stateFor("b").value?.translated)
     }
+
+    @Test fun `clearCache suppresses peekMemory hits while backing clear is in flight`() = runTest {
+        val clearGate = CompletableDeferred<Unit>()
+        var staleMemory = mutableMapOf("hello" to "旧缓存")
+        val coordinator = TranslationCoordinator(
+            scope = this,
+            translateText = { "新译:$it" },
+            peekMemory = { staleMemory[it] },
+            clearBackingCache = {
+                clearGate.await()
+                staleMemory.clear()
+            },
+        )
+        assertEquals("旧缓存", coordinator.stateFor("hello").value?.translated)
+
+        coordinator.clearCache()
+        assertTrue(coordinator.clearingCache.value)
+        // Even before clearBackingCache finishes mutating staleMemory, coordinator must not resurrect stale hits.
+        assertNull(coordinator.stateFor("hello").value)
+        coordinator.translate("hello")
+        testScheduler.runCurrent()
+        assertTrue(coordinator.stateFor("hello").value?.loading == true)
+
+        clearGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("新译:hello", coordinator.stateFor("hello").value?.translated)
+    }
 }

@@ -4,6 +4,7 @@ import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -302,6 +303,101 @@ class NotificationsControllerTest {
         assertEquals(listOf("item-0"), controller.state.value.items.map { it.id })
         assertTrue(controller.state.value.hasMore)
         assertNull(controller.state.value.error)
+    }
+
+    @Test fun `poll head sync merges new items preserves loaded tail pages and shifts next offset`() = runTest {
+        var headStage = 0
+        val source = FakeSource().apply {
+            pageResult = { offset, _ ->
+                when (offset) {
+                    0 -> when (headStage) {
+                        0 -> NotificationPage(listOf(item("n3"), item("n2")), nextOffset = 20)
+                        1 -> NotificationPage(listOf(item("n4"), item("n3"), item("n2")), nextOffset = 20)
+                        else -> throw IOException("transient head sync failure")
+                    }
+                    20 -> NotificationPage(listOf(item("n1")), nextOffset = 40)
+                    41 -> NotificationPage(listOf(item("n0")), nextOffset = null)
+                    else -> NotificationPage(emptyList(), nextOffset = null)
+                }
+            }
+        }
+        val controller = NotificationsController(backgroundScope, source)
+        activate(controller); runCurrent()
+        controller.loadMore(); runCurrent()
+        assertEquals(listOf("n3", "n2", "n1"), controller.state.value.items.map { it.id })
+
+        // 60s background poll syncs head incrementally without dropping page 2 ("n1").
+        headStage = 1
+        advanceTimeBy(60_000L); runCurrent()
+        assertEquals(listOf("n4", "n3", "n2", "n1"), controller.state.value.items.map { it.id })
+        assertFalse(controller.state.value.loading)
+        assertNull(controller.state.value.error)
+
+        // Transient head-sync network error must not erase items or show error banner.
+        headStage = 2
+        advanceTimeBy(60_000L); runCurrent()
+        assertEquals(listOf("n4", "n3", "n2", "n1"), controller.state.value.items.map { it.id })
+        assertNull(controller.state.value.error)
+
+        // Next loadMore uses shifted offset (40 + 1 newly inserted item = 41).
+        controller.loadMore(); runCurrent()
+        assertEquals(41, source.pages.last().first)
+        assertEquals(listOf("n4", "n3", "n2", "n1", "n0"), controller.state.value.items.map { it.id })
+    }
+
+    @Test fun `failed refresh preserves next offset and distinguishes refresh loadMore and markRead errors`() = runTest {
+        var failRefresh = false
+        val source = FakeSource().apply {
+            pageResult = { offset, _ ->
+                if (offset == 0) {
+                    if (failRefresh) throw IOException("refresh failed")
+                    NotificationPage(listOf(item("first")), nextOffset = 20)
+                } else {
+                    NotificationPage(listOf(item("second")), nextOffset = null)
+                }
+            }
+            markResult = { _, _ -> throw NotificationsException("mark failed") }
+        }
+        val controller = NotificationsController(backgroundScope, source)
+        activate(controller); runCurrent()
+
+        failRefresh = true
+        controller.refresh(); runCurrent()
+        assertEquals(NotificationErrorKind.Refresh, controller.state.value.errorKind)
+        assertTrue(controller.state.value.hasMore)
+        assertEquals(listOf("first"), controller.state.value.items.map { it.id })
+
+        // Preserved nextOffset=20 still allows loading page 2 after a failed refresh.
+        controller.loadMore(); runCurrent()
+        assertEquals(20, source.pages.last().first)
+        assertEquals(listOf("first", "second"), controller.state.value.items.map { it.id })
+        assertNull(controller.state.value.errorKind)
+
+        // MarkRead failure records MarkRead errorKind without corrupting pagination state.
+        controller.markRead("first"); runCurrent()
+        assertEquals(NotificationErrorKind.MarkRead, controller.state.value.errorKind)
+    }
+
+    @Test fun `confirmed read state survives stale refresh and head sync until account switch`() = runTest {
+        val received = mutableListOf<List<NotificationItem>>()
+        val source = FakeSource().apply {
+            pageResult = { _, _ -> NotificationPage(listOf(item("first")), nextOffset = null) }
+        }
+        val controller = NotificationsController(backgroundScope, source) { _, items -> received += items }
+        activate(controller); runCurrent()
+        controller.markRead("first"); runCurrent()
+        assertTrue(controller.state.value.items.single().read)
+
+        // Server returns stale read=false on refresh; locally confirmed read stays true.
+        received.clear()
+        controller.refresh(); runCurrent()
+        assertTrue(controller.state.value.items.single().read)
+        assertTrue(received.last().single().read)
+
+        // Switching account clears confirmedReadIds.
+        source.session = "session-B"
+        controller.accountChanged("2", 2); runCurrent()
+        assertFalse(controller.state.value.items.single().read)
     }
 
     private fun activate(controller: NotificationsController) {

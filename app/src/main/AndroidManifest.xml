@@ -37,15 +37,43 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" />
                 <data android:scheme="http" />
-                <data android:host="www.nicovideo.jp" android:pathPrefix="/watch/" />
-                <data android:host="nicovideo.jp" android:pathPrefix="/watch/" />
-                <data android:host="sp.nicovideo.jp" android:pathPrefix="/watch/" />
-                <data android:host="www.nicovideo.jp" android:pathPrefix="/user/" />
-                <data android:host="nicovideo.jp" android:pathPrefix="/user/" />
-                <data android:host="sp.nicovideo.jp" android:pathPrefix="/user/" />
-                <data android:host="live.nicovideo.jp" android:pathPrefix="/watch/" />
-                <data android:host="sp.live.nicovideo.jp" android:pathPrefix="/watch/" />
+                <data android:host="www.nicovideo.jp" />
+                <data android:host="nicovideo.jp" />
+                <data android:host="sp.nicovideo.jp" />
+                <data android:host="m.nicovideo.jp" />
+                <data android:host="embed.nicovideo.jp" />
+                <data android:pathPrefix="/watch/" />
+                <data android:pathPrefix="/user/" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="live.nicovideo.jp" />
+                <data android:host="live2.nicovideo.jp" />
+                <data android:host="sp.live.nicovideo.jp" />
+                <data android:pathPrefix="/watch/" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="ch.nicovideo.jp" />
+                <data android:host="sp.ch.nicovideo.jp" />
+                <data android:pathPrefix="/ch" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
                 <data android:host="nico.ms" />
+                <data android:host="www.nico.ms" />
             </intent-filter>
         </activity>
     </application>

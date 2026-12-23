@@ -1,5 +1,6 @@
 package io.ericlee.niconeko.data.player
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,5 +26,38 @@ class VodPlaybackRecoveryTest {
         now += 31_000L
         policy.onPlayingChanged(false)
         assertTrue(policy.tryConsumeAttempt())
+    }
+
+    @Test
+    fun recoveryResumeStateHonorsPauseAndSeekDuringReauthorization() {
+        val paused = resolveVodRecoveryResumeState(
+            capturedPositionMs = 12_000L,
+            storedPositionMs = 10_000L,
+            latestPositionMs = 12_000L,
+            seekedPositionMs = null,
+            latestPlayWhenReady = false,
+        )
+        assertEquals(12_000L, paused.positionMs)
+        assertFalse(paused.playWhenReady)
+
+        val seeked = resolveVodRecoveryResumeState(
+            capturedPositionMs = 12_000L,
+            storedPositionMs = 10_000L,
+            latestPositionMs = 12_000L,
+            seekedPositionMs = 45_000L,
+            latestPlayWhenReady = true,
+        )
+        assertEquals(45_000L, seeked.positionMs)
+        assertTrue(seeked.playWhenReady)
+
+        val fallback = resolveVodRecoveryResumeState(
+            capturedPositionMs = 0L,
+            storedPositionMs = 33_000L,
+            latestPositionMs = 0L,
+            seekedPositionMs = null,
+            latestPlayWhenReady = true,
+        )
+        assertEquals(33_000L, fallback.positionMs)
+        assertTrue(fallback.playWhenReady)
     }
 }

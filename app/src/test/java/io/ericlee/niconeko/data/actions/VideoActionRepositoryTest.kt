@@ -511,6 +511,47 @@ class VideoActionRepositoryTest {
         }
     }
 
+    @Test fun `ttl cache reuses complete snapshots stops early on page match and invalidates on write or account switch`() = runBlocking {
+        MockWebServer().use { server ->
+            var session = "user_session_first"
+            var clock = 10_000L
+            val repo = VideoActionRepository({ session }, OkHttpClient(), server.url("/"), server.url("/"), nowMs = { clock })
+
+            // Seeded like from playback avoids redundant watch v3 request within TTL.
+            repo.rememberLikeStatus("sm9", true)
+            assertTrue(repo.statusLike("sm9"))
+            assertEquals(0, server.requestCount)
+
+            // Switching account clears seeded like cache.
+            session = "user_session_second"
+            server.enqueue(json(watch(false)))
+            assertFalse(repo.statusLike("sm9"))
+            assertEquals(1, server.requestCount)
+
+            // Complete watch-later read caches full watchId set across different videoIds within TTL.
+            server.enqueue(json(page("watchLater", "sm9", "7", total = 1)))
+            assertTrue(repo.statusWatchLater("sm9"))
+            assertFalse(repo.statusWatchLater("sm10"))
+            assertEquals(2, server.requestCount)
+
+            // After write, collection cache is invalidated.
+            server.enqueue(json("""{"meta":{"status":201}}"""))
+            assertTrue(repo.setWatchLater("sm10", true))
+            server.enqueue(json(page("watchLater", "sm10", "8", total = 1)))
+            assertTrue(repo.statusWatchLater("sm10"))
+            assertEquals(4, server.requestCount)
+
+            // Multi-page status check stops early on page 1 match and does not cache the truncated snapshot.
+            clock += 60_000L
+            server.enqueue(json(page("watchLater", "sm9", "7", total = 2, next = true)))
+            assertTrue(repo.statusWatchLater("sm9"))
+            assertEquals(5, server.requestCount)
+            server.enqueue(json(page("watchLater", "sm10", "8", total = 1)))
+            assertTrue(repo.statusWatchLater("sm10"))
+            assertEquals(6, server.requestCount)
+        }
+    }
+
     private fun source(server: MockWebServer, session: () -> String? = { "user_session_verified" }) =
         VideoActionRepository(session, OkHttpClient(), server.url("/"), server.url("/"))
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)

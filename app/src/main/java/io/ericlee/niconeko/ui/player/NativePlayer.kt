@@ -583,7 +583,12 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(player, progress, isLive, playing, buffering, minimized, inPictureInPicture) {
+    val uiActive = shouldRunPlayerUiUpdates(
+        isForegroundStarted = lifecycleState.isAtLeast(Lifecycle.State.STARTED),
+        inPictureInPicture = inPictureInPicture,
+    )
+    LaunchedEffect(player, progress, isLive, playing, buffering, minimized, inPictureInPicture, uiActive) {
+        if (!uiActive) return@LaunchedEffect
         val pollIntervalMs = if (minimized || inPictureInPicture) 350L else 150L
         while (!player.isReleased) {
             if (isLive) progress.position = liveMediaPosition()
@@ -718,6 +723,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         translationRevisionProvider = { translationRevisionState?.value ?: 0L },
         onRequestCommentTranslationBatch = translationModel?.let { model -> model::updateDanmakuBatch },
         danmakuLayoutCache = danmakuLayoutCache,
+        uiActive = uiActive,
     )
     if (showCommentDialog && sendState.open && challengeRequest == null && !minimized && !inPictureInPicture) {
         PlayerCommentDialog(

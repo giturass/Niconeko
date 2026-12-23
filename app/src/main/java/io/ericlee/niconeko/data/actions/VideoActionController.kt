@@ -95,8 +95,19 @@ class VideoActionController(
 
     fun toggleLike(video: Video) = toggle(video, like = true)
     fun toggleWatchLater(video: Video) = toggle(video, like = false)
+    fun setWatchLater(video: Video, desired: Boolean) = toggle(video, like = false, explicitDesired = desired)
 
-    private fun toggle(video: Video, like: Boolean) {
+    fun seedLiked(video: Video, liked: Boolean) {
+        if (!authenticated) return
+        val current = state.value[video.id]
+        if (current?.updating == true) return
+        val base = current ?: VideoActionState(video)
+        if (base.liked == null) {
+            put(base.copy(liked = liked, requiresLogin = false))
+        }
+    }
+
+    private fun toggle(video: Video, like: Boolean, explicitDesired: Boolean? = null) {
         if (!requireLogin() || job?.isActive == true) return
         val operation = ++generation
         val current = state.value[video.id] ?: VideoActionState(video)
@@ -105,13 +116,31 @@ class VideoActionController(
             var attemptedWrite = false
             try {
                 var known = current
-                // The menu may be used without visiting the video detail first.
-                if ((if (like) known.liked else known.watchLater) == null) {
-                    known = if (like) known.copy(liked = source.statusLike(video.id))
-                        else known.copy(watchLater = source.statusWatchLater(video.id))
+                val desired = if (explicitDesired != null) {
+                    explicitDesired
+                } else {
+                    val existing = if (like) known.liked else known.watchLater
+                    if (existing == null) {
+                        val remote = if (like) source.statusLike(video.id) else source.statusWatchLater(video.id)
+                        ensureActive()
+                        known = if (like) known.copy(liked = remote) else known.copy(watchLater = remote)
+                        if (remote) {
+                            if (operation == generation) {
+                                known = known.copy(favorite = state.value[video.id]?.favorite)
+                                put(known.copy(updating = true, requiresLogin = false, error = null))
+                                mutableFeedback.value = ActionFeedback(
+                                    if (like) "该视频已点赞，再次点击可取消"
+                                    else "已在账号稍后再看，再次点击可移出",
+                                )
+                            }
+                            return@launch
+                        }
+                        true
+                    } else {
+                        !existing
+                    }
                 }
                 ensureActive()
-                val desired = !(if (like) known.liked!! else known.watchLater!!)
                 attemptedWrite = true
                 val confirmed = if (like) source.setLike(video.id, desired) else source.setWatchLater(video.id, desired)
                 if (operation == generation) {

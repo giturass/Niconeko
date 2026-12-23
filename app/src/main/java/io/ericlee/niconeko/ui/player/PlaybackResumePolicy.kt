@@ -33,3 +33,29 @@ internal class PlaybackResumePolicy {
  */
 internal fun shouldDisableVideoTrackInBackground(isLive: Boolean, inPictureInPicture: Boolean): Boolean =
     !isLive && !inPictureInPicture
+
+/**
+ * UI progress polling and danmaku rendering/translation prefetch only need to run while
+ * the player surface is visible to the user (activity started or in Picture-in-Picture).
+ * Background audio playback and live stream connections remain owned by PlaybackService.
+ */
+internal fun shouldRunPlayerUiUpdates(isForegroundStarted: Boolean, inPictureInPicture: Boolean): Boolean =
+    isForegroundStarted || inPictureInPicture
+
+internal enum class TogglePlaybackAction {
+    Pause,
+    Play,
+    ReplayFromStart,
+    RetryLive,
+}
+
+internal fun resolveTogglePlaybackAction(
+    isEnded: Boolean,
+    playWhenReady: Boolean,
+    isLive: Boolean,
+): TogglePlaybackAction = when {
+    isEnded && isLive -> TogglePlaybackAction.RetryLive
+    isEnded -> TogglePlaybackAction.ReplayFromStart
+    playWhenReady -> TogglePlaybackAction.Pause
+    else -> TogglePlaybackAction.Play
+}

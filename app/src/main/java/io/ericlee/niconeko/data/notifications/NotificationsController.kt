@@ -9,6 +9,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+enum class NotificationErrorKind {
+    Refresh,
+    LoadMore,
+    MarkRead,
+}
+
 data class NotificationsState(
     val accountRevision: Long = Long.MIN_VALUE,
     val items: List<NotificationItem> = emptyList(),
@@ -19,6 +25,7 @@ data class NotificationsState(
     val hasMore: Boolean = false,
     val requiresLogin: Boolean = false,
     val error: String? = null,
+    val errorKind: NotificationErrorKind? = null,
     val markingRead: Set<String> = emptySet(),
 )
 
@@ -28,6 +35,12 @@ class NotificationsController(
     private val source: NotificationSource,
     private val onReceived: (String, List<NotificationItem>) -> Unit = { _, _ -> },
 ) {
+    private enum class PageLoadMode {
+        Reset,
+        Append,
+        HeadSync,
+    }
+
     private val mutableState = MutableStateFlow(NotificationsState())
     val state = mutableState.asStateFlow()
     private var userId: String? = null
@@ -43,6 +56,7 @@ class NotificationsController(
     private var bellJob: Job? = null
     private var pollJob: Job? = null
     private val writes = mutableMapOf<String, Job>()
+    private val confirmedReadIds = LinkedHashSet<String>()
 
     fun accountChanged(userId: String?, accountRevision: Long) {
         if (this.userId == userId && revision == accountRevision) return
@@ -52,6 +66,7 @@ class NotificationsController(
         revision = accountRevision
         nextOffset = null
         pagesRead = 0
+        confirmedReadIds.clear()
         mutableState.value = NotificationsState(accountRevision = revision, requiresLogin = userId == null)
         if (foreground && userId != null) {
             refreshUnread()
@@ -74,7 +89,7 @@ class NotificationsController(
             while (true) {
                 delay(60_000)
                 refreshUnread()
-                if (selected && pageJob?.isActive != true && writes.isEmpty()) refresh()
+                if (selected && pageJob?.isActive != true && writes.isEmpty()) refreshHead()
             }
         }
     }
@@ -113,27 +128,52 @@ class NotificationsController(
     fun refresh() {
         if (!foreground || userId == null) return
         cancelPage()
-        nextOffset = null
-        pagesRead = 0
-        readPage(0, reset = true)
+        readPage(0, PageLoadMode.Reset)
+    }
+
+    private fun refreshHead() {
+        if (!foreground || userId == null || pageJob?.isActive == true) return
+        if (state.value.items.isEmpty()) {
+            readPage(0, PageLoadMode.Reset)
+        } else {
+            readPage(0, PageLoadMode.HeadSync)
+        }
     }
 
     fun loadMore() {
         if (!foreground || !selected || userId == null || state.value.requiresLogin || pageJob?.isActive == true) return
         val offset = nextOffset ?: return
         if (pagesRead >= MAX_PAGES) {
-            mutableState.value = state.value.copy(hasMore = false, error = "已达到消息通知的分页上限。")
+            mutableState.value = state.value.copy(
+                hasMore = false,
+                error = "已达到消息通知的分页上限。",
+                errorKind = NotificationErrorKind.LoadMore,
+            )
             return
         }
-        readPage(offset, reset = false)
+        readPage(offset, PageLoadMode.Append)
     }
 
-    private fun readPage(offset: Int, reset: Boolean) {
+    private fun readPage(offset: Int, mode: PageLoadMode) {
         val requestedUser = userId ?: return
         val session = source.captureSession()
         val accountEpoch = epoch
         val operation = ++pageGeneration
-        mutableState.value = state.value.copy(loading = reset, loadingMore = !reset, error = null)
+        when (mode) {
+            PageLoadMode.Reset -> mutableState.value = state.value.copy(
+                loading = true,
+                loadingMore = false,
+                error = null,
+                errorKind = null,
+            )
+            PageLoadMode.Append -> mutableState.value = state.value.copy(
+                loading = false,
+                loadingMore = true,
+                error = null,
+                errorKind = null,
+            )
+            PageLoadMode.HeadSync -> Unit
+        }
         pageJob = scope.launch {
             try {
                 val page = source.page(offset = offset, sessionCookie = session)
@@ -141,17 +181,86 @@ class NotificationsController(
                 if (page.nextOffset?.let { it <= offset || page.items.isEmpty() } == true) {
                     throw NotificationsException("消息通知分页数据异常，请刷新后重试。")
                 }
-                nextOffset = page.nextOffset
-                pagesRead += 1
-                mutableState.value = state.value.copy(items =
-                    (if (reset) page.items else state.value.items + page.items).distinctBy { it.id },
-                    hasMore = nextOffset != null, requiresLogin = false)
-                onReceived(requestedUser, page.items)
+                val normalized = applyConfirmedReads(page.items)
+                when (mode) {
+                    PageLoadMode.Reset -> {
+                        nextOffset = page.nextOffset
+                        pagesRead = 1
+                        val existingReadIds = state.value.items.asSequence().filter { it.read }.map { it.id }.toHashSet()
+                        val merged = normalized.map { item ->
+                            if (!item.read && item.id in existingReadIds) item.copy(read = true) else item
+                        }.distinctBy { it.id }
+                        mutableState.value = state.value.copy(
+                            items = merged,
+                            hasMore = nextOffset != null,
+                            requiresLogin = false,
+                            error = null,
+                            errorKind = null,
+                        )
+                        onReceived(requestedUser, merged)
+                    }
+                    PageLoadMode.Append -> {
+                        nextOffset = page.nextOffset
+                        pagesRead += 1
+                        val merged = mergeAppended(state.value.items, normalized)
+                        mutableState.value = state.value.copy(
+                            items = merged,
+                            hasMore = nextOffset != null,
+                            requiresLogin = false,
+                            error = null,
+                            errorKind = null,
+                        )
+                        onReceived(requestedUser, normalized)
+                    }
+                    PageLoadMode.HeadSync -> {
+                        val existing = state.value.items
+                        val existingById = existing.associateBy { it.id }
+                        val head = normalized.map { incoming ->
+                            val prev = existingById[incoming.id]
+                            if (prev != null && prev.read && !incoming.read) incoming.copy(read = true) else incoming
+                        }.distinctBy { it.id }
+                        val headIds = head.mapTo(HashSet()) { it.id }
+                        val tail = existing.filterNot { it.id in headIds }
+                        val inserted = head.count { it.id !in existingById }
+                        if (pagesRead <= 1) {
+                            nextOffset = page.nextOffset
+                            pagesRead = 1
+                        } else {
+                            nextOffset = nextOffset?.let { it + inserted }
+                        }
+                        mutableState.value = state.value.copy(
+                            items = head + tail,
+                            hasMore = nextOffset != null,
+                            requiresLogin = false,
+                        )
+                        onReceived(requestedUser, head)
+                    }
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                if (accountEpoch == epoch && operation == pageGeneration) mutableState.value = state.value.copy(
-                    error = (error as? NotificationsException)?.message ?: "消息通知加载失败，请重试。",
-                    requiresLogin = (error as? NotificationsException)?.requiresLogin == true)
+                if (accountEpoch == epoch && operation == pageGeneration) {
+                    val requiresLogin = (error as? NotificationsException)?.requiresLogin == true
+                    val message = (error as? NotificationsException)?.message ?: "消息通知加载失败，请重试。"
+                    when (mode) {
+                        PageLoadMode.Reset -> mutableState.value = state.value.copy(
+                            error = message,
+                            errorKind = NotificationErrorKind.Refresh,
+                            requiresLogin = requiresLogin,
+                        )
+                        PageLoadMode.Append -> mutableState.value = state.value.copy(
+                            error = message,
+                            errorKind = NotificationErrorKind.LoadMore,
+                            requiresLogin = requiresLogin,
+                        )
+                        PageLoadMode.HeadSync -> if (requiresLogin) {
+                            mutableState.value = state.value.copy(
+                                error = message,
+                                errorKind = NotificationErrorKind.Refresh,
+                                requiresLogin = true,
+                            )
+                        }
+                    }
+                }
             } finally {
                 if (accountEpoch == epoch && operation == pageGeneration) {
                     pageJob = null
@@ -169,13 +278,22 @@ class NotificationsController(
         val accountEpoch = epoch
         val requestedUser = userId ?: return
         val session = source.captureSession()
-        mutableState.value = state.value.copy(markingRead = state.value.markingRead + id, error = null)
+        val clearActionError = state.value.errorKind == NotificationErrorKind.MarkRead
+        mutableState.value = state.value.copy(
+            markingRead = state.value.markingRead + id,
+            error = if (clearActionError) null else state.value.error,
+            errorKind = if (clearActionError) null else state.value.errorKind,
+        )
         val write = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 source.markRead(id, sessionCookie = session)
                 if (accountEpoch != epoch) return@launch
-                val updated = item.copy(read = true)
-                mutableState.value = state.value.copy(items = state.value.items.map { if (it.id == id) updated else it })
+                recordConfirmedRead(id)
+                val latest = state.value.items.firstOrNull { it.id == id } ?: item
+                val updated = latest.copy(read = true)
+                mutableState.value = state.value.copy(
+                    items = state.value.items.map { if (it.id == id) it.copy(read = true) else it },
+                )
                 onReceived(requestedUser, listOf(updated))
                 bellGeneration += 1
                 bellJob?.cancel()
@@ -185,6 +303,7 @@ class NotificationsController(
             catch (error: Exception) {
                 if (accountEpoch == epoch) mutableState.value = state.value.copy(
                     error = (error as? NotificationsException)?.message ?: "未能确认消息已读，请重试。",
+                    errorKind = NotificationErrorKind.MarkRead,
                     requiresLogin = state.value.requiresLogin || (error as? NotificationsException)?.requiresLogin == true)
             } finally {
                 if (accountEpoch == epoch) {
@@ -195,6 +314,38 @@ class NotificationsController(
         }
         writes[id] = write
         write.start()
+    }
+
+    private fun recordConfirmedRead(id: String) {
+        confirmedReadIds.remove(id)
+        confirmedReadIds.add(id)
+        while (confirmedReadIds.size > MAX_CONFIRMED_READ_IDS) {
+            val iterator = confirmedReadIds.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            }
+        }
+    }
+
+    private fun applyConfirmedReads(items: List<NotificationItem>): List<NotificationItem> {
+        if (confirmedReadIds.isEmpty()) return items
+        return items.map { item ->
+            if (!item.read && item.id in confirmedReadIds) item.copy(read = true) else item
+        }
+    }
+
+    private fun mergeAppended(
+        existing: List<NotificationItem>,
+        incoming: List<NotificationItem>,
+    ): List<NotificationItem> {
+        val incomingReadIds = incoming.asSequence().filter { it.read }.map { it.id }.toHashSet()
+        val updatedExisting = if (incomingReadIds.isEmpty()) existing else existing.map { item ->
+            if (!item.read && item.id in incomingReadIds) item.copy(read = true) else item
+        }
+        val existingIds = updatedExisting.mapTo(HashSet()) { it.id }
+        val additions = incoming.filterNot { it.id in existingIds }.distinctBy { it.id }
+        return updatedExisting + additions
     }
 
     private fun cancelPage() {
@@ -215,5 +366,8 @@ class NotificationsController(
         mutableState.value = state.value.copy(markingRead = emptySet())
     }
 
-    companion object { private const val MAX_PAGES = 100 }
+    companion object {
+        private const val MAX_PAGES = 100
+        private const val MAX_CONFIRMED_READ_IDS = 2048
+    }
 }

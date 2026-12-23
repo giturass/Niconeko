@@ -145,6 +145,7 @@ internal class IncrementalDanmakuLayouter(
         measureWidth: (String) -> Float,
         checkActive: () -> Unit = {},
         measureStyledWidth: ((String, Float, Int) -> Float)? = null,
+        resolveDisplayText: ((String) -> String?)? = null,
     ): List<LaidOutComment> {
         if (comments.isEmpty() || viewportWidth <= 0f || lanes <= 0) {
             reset()
@@ -232,6 +233,14 @@ internal class IncrementalDanmakuLayouter(
             if (index and 63 == 0) checkActive()
             val comment = filtered[index]
             val text = if ('\n' in comment.body) comment.body.replace('\n', ' ') else comment.body
+            val translatedText = resolveDisplayText?.invoke(text)?.let { raw ->
+                val sanitized = if ('\n' in raw) raw.replace('\n', ' ') else raw
+                sanitized.trim().takeIf(String::isNotEmpty)
+            }
+            if (translatedText != null && hasBlockedWords && blockedWords.any { translatedText.contains(it, ignoreCase = true) }) {
+                continue
+            }
+            val layoutText = translatedText ?: text
             val sizeScale = commentCommandSizeScale(comment.commands)
             val laneSpan = ceil(sizeScale).toInt().coerceIn(1, lanes)
             val font = when (commentCommandFont(comment.commands)) {
@@ -239,7 +248,7 @@ internal class IncrementalDanmakuLayouter(
                 "gothic" -> 2
                 else -> 0
             }
-            val measured = measureStyledWidth?.invoke(text, sizeScale, font) ?: (measureWidth(text) * sizeScale)
+            val measured = measureStyledWidth?.invoke(layoutText, sizeScale, font) ?: (measureWidth(layoutText) * sizeScale)
             val fixed = when (commentCommandPosition(comment.commands)) {
                 "ue" -> 1
                 "shita" -> 2
@@ -315,6 +324,7 @@ internal fun layoutDanmaku(
     showTop: Boolean = true,
     showBottom: Boolean = true,
     showColored: Boolean = true,
+    resolveDisplayText: ((String) -> String?)? = null,
 ): List<LaidOutComment> = IncrementalDanmakuLayouter(
     blockedWords = blockedWords,
     density = density,
@@ -331,6 +341,7 @@ internal fun layoutDanmaku(
     measureWidth = measureWidth,
     checkActive = checkActive,
     measureStyledWidth = measureStyledWidth,
+    resolveDisplayText = resolveDisplayText,
 )
 
 internal data class DanmakuLayoutConfig(
@@ -344,6 +355,7 @@ internal data class DanmakuLayoutConfig(
     val showTop: Boolean = true,
     val showBottom: Boolean = true,
     val showColored: Boolean = true,
+    val translateComments: Boolean = false,
 )
 
 internal fun sameDanmakuLayoutInputs(
@@ -369,7 +381,10 @@ internal fun sameDanmakuLayoutInputs(
 }
 
 /** Caches VOD danmaku layout geometry and styled text widths so metadata-only updates skip reflow. */
-class DanmakuLayoutCache(private val maxEntries: Int = 4) {
+class DanmakuLayoutCache(
+    private val maxEntries: Int = 4,
+    private val maxWidthCacheEntries: Int = MAX_WIDTH_CACHE_ENTRIES,
+) {
     private data class WidthKey(val text: String, val scaleBits: Int, val font: Int)
     private class Entry(var comments: List<DanmakuComment>, val layout: List<LaidOutComment>)
 
@@ -379,7 +394,12 @@ class DanmakuLayoutCache(private val maxEntries: Int = 4) {
             size > maxEntries
     }
     private var widthCacheTextSize: Float = Float.NaN
-    private val widthCache = HashMap<WidthKey, Float>()
+    private val widthCache = object : LinkedHashMap<WidthKey, Float>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<WidthKey, Float>?): Boolean =
+            size > maxWidthCacheEntries
+    }
+
+    internal fun widthCacheSize(): Int = synchronized(lock) { widthCache.size }
 
     internal fun peek(config: DanmakuLayoutConfig, comments: List<DanmakuComment>): List<LaidOutComment>? {
         if (comments.isEmpty() || config.viewportWidth <= 0f || config.lanes <= 0) return emptyList()
@@ -397,12 +417,13 @@ class DanmakuLayoutCache(private val maxEntries: Int = 4) {
         measureWidth: (String) -> Float,
         checkActive: () -> Unit = {},
         measureStyledWidth: ((String, Float, Int) -> Float)? = null,
+        resolveDisplayText: ((String) -> String?)? = null,
     ): List<LaidOutComment> {
         peek(config, comments)?.let { return it }
         val knownWidths = synchronized(lock) {
             if (widthCacheTextSize == config.textSize) HashMap(widthCache) else HashMap()
         }
-        val newWidths = HashMap<WidthKey, Float>()
+        val newWidths = LinkedHashMap<WidthKey, Float>()
         val cachedMeasureStyled: (String, Float, Int) -> Float = { text, scale, font ->
             val key = WidthKey(text, scale.toBits(), font)
             knownWidths[key] ?: (measureStyledWidth?.invoke(text, scale, font) ?: (measureWidth(text) * scale)).also { measured ->
@@ -425,18 +446,18 @@ class DanmakuLayoutCache(private val maxEntries: Int = 4) {
             showTop = config.showTop,
             showBottom = config.showBottom,
             showColored = config.showColored,
+            resolveDisplayText = resolveDisplayText,
         )
         synchronized(lock) {
             entries[config] = Entry(comments, computed)
-            if (newWidths.isNotEmpty()) {
+            if (newWidths.isNotEmpty() && maxWidthCacheEntries > 0) {
                 if (widthCacheTextSize != config.textSize) {
                     widthCache.clear()
                     widthCacheTextSize = config.textSize
                 }
-                if (widthCache.size + newWidths.size > MAX_WIDTH_CACHE_ENTRIES) {
-                    widthCache.clear()
+                for ((key, value) in newWidths) {
+                    widthCache[key] = value
                 }
-                widthCache.putAll(newWidths)
             }
         }
         return computed
@@ -664,6 +685,7 @@ fun DanmakuOverlay(
     translationRevisionProvider: () -> Long = { 0L },
     onRequestTranslationBatch: ((List<String>) -> Unit)? = null,
     layoutCache: DanmakuLayoutCache = remember { DanmakuLayoutCache() },
+    uiActive: Boolean = true,
 ) {
     if (!settings.enabled) return
     val density = LocalDensity.current
@@ -702,6 +724,7 @@ fun DanmakuOverlay(
         val layoutConfig = remember(
             settings.blockedWords, settings.density, width, lanes, textSize,
             scrollDurationMs, settings.showScroll, settings.showTop, settings.showBottom, settings.showColored,
+            settings.translateComments,
         ) {
             DanmakuLayoutConfig(
                 blockedWords = settings.blockedWords,
@@ -714,8 +737,10 @@ fun DanmakuOverlay(
                 showTop = settings.showTop,
                 showBottom = settings.showBottom,
                 showColored = settings.showColored,
+                translateComments = settings.translateComments,
             )
         }
+        val currentTranslateText by rememberUpdatedState(translateText)
         var layout by remember(layoutCache) {
             mutableStateOf(
                 if (!isLive && width > 0f && lanes > 0) layoutCache.peek(layoutConfig, comments).orEmpty()
@@ -753,6 +778,7 @@ fun DanmakuOverlay(
                             return@collect
                         }
                     }
+                    val resolveDisplay = if (layoutConfig.translateComments) currentTranslateText else null
                     layout = withContext(Dispatchers.Default) {
                         val measuringPaint = Paint().apply {
                             this.textSize = layoutConfig.textSize
@@ -770,6 +796,7 @@ fun DanmakuOverlay(
                                 measureWidth = measureWidth,
                                 checkActive = { coroutineContext.ensureActive() },
                                 measureStyledWidth = measureStyledWidth,
+                                resolveDisplayText = resolveDisplay,
                             )
                         } else {
                             layoutCache.getOrCompute(
@@ -778,6 +805,7 @@ fun DanmakuOverlay(
                                 measureWidth = measureWidth,
                                 checkActive = { coroutineContext.ensureActive() },
                                 measureStyledWidth = measureStyledWidth,
+                                resolveDisplayText = resolveDisplay,
                             )
                         }
                     }
@@ -787,13 +815,12 @@ fun DanmakuOverlay(
         // otherwise sleep in short intervals until the next comment window approaches.
         val frame = remember { mutableLongStateOf(0L) }
         val hasComments = layout.isNotEmpty()
-        val currentTranslateText by rememberUpdatedState(translateText)
         val currentRequestTranslationBatch by rememberUpdatedState(onRequestTranslationBatch)
         val currentPositionProvider by rememberUpdatedState(positionProvider)
         val currentPausedPositionProvider by rememberUpdatedState(pausedPositionProvider)
         val currentTranslationRevisionProvider by rememberUpdatedState(translationRevisionProvider)
-        LaunchedEffect(isPlaying, hasComments, layout, scrollDurationLong) {
-            if (isPlaying && hasComments) {
+        LaunchedEffect(isPlaying, hasComments, layout, scrollDurationLong, uiActive) {
+            if (uiActive && isPlaying && hasComments) {
                 var wasActive = true
                 while (isActive) {
                     val pos = currentPositionProvider()
@@ -821,9 +848,9 @@ fun DanmakuOverlay(
             onDispose { currentRequestTranslationBatch?.invoke(emptyList()) }
         }
         val currentLayout by rememberUpdatedState(layout)
-        LaunchedEffect(settings.translateComments, isPlaying) {
+        LaunchedEffect(settings.translateComments, isPlaying, uiActive) {
             val requestBatch = currentRequestTranslationBatch ?: return@LaunchedEffect
-            if (!settings.translateComments) {
+            if (!settings.translateComments || !uiActive) {
                 requestBatch(emptyList())
                 return@LaunchedEffect
             }

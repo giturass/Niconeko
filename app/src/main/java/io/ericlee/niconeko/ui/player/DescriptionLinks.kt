@@ -7,7 +7,10 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
+import io.ericlee.niconeko.data.live.parseLiveProgramId
 import io.ericlee.niconeko.ui.navigation.DeepLinkTarget
+import io.ericlee.niconeko.ui.navigation.normalizeCanonicalVideoId
+import io.ericlee.niconeko.ui.navigation.parseCanonicalChannelCreator
 import io.ericlee.niconeko.ui.navigation.parseNiconicoDeepLink
 
 sealed interface DescriptionLinkAction {
@@ -24,11 +27,11 @@ internal data class DescriptionLinkSpan(
 )
 
 private val URL_REGEX = Regex("""https?://[^\s<>()\[\]{}"'、。，；！？]+""")
-private val MEDIA_ID_REGEX = Regex("""(?<![A-Za-z0-9_])((?:sm|nm|so|lv)\d+)(?![A-Za-z0-9_])""")
+private val MEDIA_ID_REGEX = Regex("""(?<![A-Za-z0-9_])((?:sm|nm|so|lv|ch)[1-9]\d{0,18})(?![A-Za-z0-9_])""")
 private val TIMESTAMP_REGEX = Regex("""(?<![0-9:])(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?![0-9:])""")
 private val TRAILING_PUNCTUATION = setOf('.', ',', ')', ']', '}', '!', '?', ';', ':')
 
-/** Extracts non-overlapping clickable links, video/live IDs, and timestamps from plain description text. */
+/** Extracts non-overlapping clickable links, video/live/channel IDs, and timestamps from plain description text. */
 internal fun extractDescriptionLinks(text: String, allowSeek: Boolean = true): List<DescriptionLinkSpan> {
     if (text.isBlank()) return emptyList()
     val candidates = ArrayList<DescriptionLinkSpan>()
@@ -48,7 +51,11 @@ internal fun extractDescriptionLinks(text: String, allowSeek: Boolean = true): L
         val start = match.range.first
         val end = match.range.last + 1
         if (candidates.any { start < it.end && end > it.start }) continue
-        val target = if (id.startsWith("lv")) DeepLinkTarget.Live(id) else DeepLinkTarget.Video(id)
+        val target = when {
+            id.startsWith("lv") -> parseLiveProgramId(id)?.let(DeepLinkTarget::Live)
+            id.startsWith("ch") -> parseCanonicalChannelCreator(id)?.let(DeepLinkTarget::User)
+            else -> normalizeCanonicalVideoId(id)?.let(DeepLinkTarget::Video)
+        } ?: continue
         candidates.add(DescriptionLinkSpan(start, end, id, DescriptionLinkAction.OpenDeepLink(target)))
     }
 

@@ -359,4 +359,44 @@ class TranslationRepositoryTest {
         )
         assertEquals(listOf(listOf("aaa", "bbb"), listOf("ccc", "ddd"), listOf("eee")), chunks)
     }
+
+    @Test fun testConnectionSharesSingleConcurrencyMutexWithTranslate() = runBlocking {
+        val cache = directory()
+        try {
+            val active = java.util.concurrent.atomic.AtomicInteger(0)
+            val maxActive = java.util.concurrent.atomic.AtomicInteger(0)
+            MockWebServer().use { server ->
+                server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                    override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                        val current = active.incrementAndGet()
+                        maxActive.updateAndGet { maxOf(it, current) }
+                        Thread.sleep(100)
+                        active.decrementAndGet()
+                        return MockResponse().setBody(answer("测试成功"))
+                    }
+                }
+                val repository = TranslationRepository(cache, endpoint = server.url("/v1/chat/completions"))
+                val translateJob = async(kotlinx.coroutines.Dispatchers.IO) { repository.translate("テスト") }
+                val testJob = async(kotlinx.coroutines.Dispatchers.IO) { repository.testConnection(TranslationApiConfig()) }
+                assertEquals("测试成功", translateJob.await())
+                assertEquals("测试成功", testJob.await())
+                assertEquals(1, maxActive.get())
+                assertEquals(2, server.requestCount)
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun clearCacheImmediatelyClearsMemoryAndPreventsDiskResurrection() = runBlocking {
+        val cacheDir = directory()
+        try {
+            val cache = TranslationCache(cacheDir)
+            cache.put("hello", "你好")
+            assertEquals("你好", cache.peekMemory("hello"))
+            cache.clearMemoryAndBumpGeneration()
+            assertNull(cache.peekMemory("hello"))
+            cache.clear()
+            assertNull(cache.get("hello"))
+            assertTrue(cacheDir.listFiles().orEmpty().isEmpty())
+        } finally { cacheDir.deleteRecursively() }
+    }
 }

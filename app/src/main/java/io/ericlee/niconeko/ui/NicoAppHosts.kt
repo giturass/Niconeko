@@ -293,7 +293,7 @@ internal fun AccountLibraryPageHost(
         onSelectList = model::selectLibraryList,
         onOpen = onOpen,
         onSave = model::toggleFavorite,
-        onQueue = model::toggleWatchLater,
+        onQueue = if (kind == "Favorites") model::toggleWatchLater else model::removeWatchLater,
         onDeleteList = model::deleteFavoriteList,
     )
 }
@@ -424,6 +424,7 @@ internal fun VideoDetailHost(
         onLogin = onLogin,
         onOpenCreator = onOpenCreator,
         onVideoMetadata = onVideoMetadata,
+        onPlaybackLikeKnown = { liked -> model.onPlaybackLikeKnown(video, liked) },
         onLiveEnded = onLiveEnded,
         onTagClick = onTagClick,
         onOpenVideo = onOpenVideo,

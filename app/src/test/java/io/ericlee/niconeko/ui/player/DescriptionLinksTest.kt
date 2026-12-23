@@ -1,5 +1,6 @@
 package io.ericlee.niconeko.ui.player
 
+import io.ericlee.niconeko.data.CreatorType
 import io.ericlee.niconeko.ui.navigation.DeepLinkTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,5 +27,14 @@ class DescriptionLinksTest {
         val spans = extractDescriptionLinks("开播时间 12:34 前作 sm9", allowSeek = false)
         assertEquals(1, spans.size)
         assertTrue(spans.first().action is DescriptionLinkAction.OpenDeepLink)
+    }
+
+    @Test
+    fun extractsChannelIdsAndSkipsLeadingZeroIds() {
+        val spans = extractDescriptionLinks("官方频道 ch2640001，无效 sm0 与 ch0", allowSeek = false)
+        assertEquals(1, spans.size)
+        val target = (spans.single().action as DescriptionLinkAction.OpenDeepLink).target as DeepLinkTarget.User
+        assertEquals("2640001", target.creator.id)
+        assertEquals(CreatorType.Channel, target.creator.type)
     }
 }

@@ -357,4 +357,38 @@ class GuestPlaybackRepositoryTest {
             }
         }
     }
+
+    @Test fun partialCountsKeepCountsKnownFalseAndAuthenticatedWatchExposesViewerLiked() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{
+                "meta":{"status":200},"data":{
+                    "client":{"watchTrackId":"member-track"},
+                    "viewer":{"id":42},
+                    "video":{
+                        "title":"部分计数视频",
+                        "count":{"view":1234},
+                        "viewer":{"like":{"isLiked":true}}
+                    },
+                    "media":{"domand":{"accessRightKey":"member-key",
+                        "videos":[{"id":"video-h264-720p","height":720,"isAvailable":true}],
+                        "audios":[{"id":"audio-aac-128kbps","isAvailable":true}]}}
+                }
+            }"""))
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{
+                "meta":{"status":201},"data":{"contentUrl":"https://delivery.domand.nicovideo.jp/test/master.m3u8"}
+            }"""))
+            GuestPlaybackRepository(server.url("/"), server.url("/"), "user_session_test").use { repository ->
+                val source = repository.resolve("sm9")
+                assertEquals(true, source.viewerLiked)
+                assertEquals(1234L, source.viewCount)
+                assertNull(source.commentCount)
+                assertNull(source.likeCount)
+
+                val placeholder = Video("sm9", "sm9", "", countsKnown = false)
+                val merged = source.mergeInto(placeholder)
+                assertFalse(merged.countsKnown)
+                assertEquals(1234L, merged.viewCount)
+            }
+        }
+    }
 }

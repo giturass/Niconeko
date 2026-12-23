@@ -57,27 +57,32 @@ data class PlaybackSource(
     val likeCount: Long? = null,
     val durationSeconds: Int? = null,
     val publishedAt: String? = null,
+    val viewerLiked: Boolean? = null,
 ) {
     // Never include signed HLS playback URLs in string representations.
     override fun toString() = "PlaybackSource(heights=$heights, isLive=$isLive, title=$title)"
 
     fun mergeInto(video: Video): Video {
         val resolvedCreator = creator?.takeIf(Creator::isValid) ?: video.creator
-        val hasCounts = viewCount != null || commentCount != null || likeCount != null
+        val validView = viewCount?.takeIf { it >= 0 }
+        val validComment = commentCount?.takeIf { it >= 0 }
+        val validLike = likeCount?.takeIf { it >= 0 }
+        val hasAllCounts = validView != null && validComment != null && validLike != null
+        val countsKnown = video.countsKnown || hasAllCounts
         return video.copy(
             title = title?.takeIf(String::isNotBlank) ?: video.title,
             thumbnailUrl = thumbnailUrl?.takeIf(String::isNotBlank) ?: video.thumbnailUrl,
             description = description?.takeIf(String::isNotBlank) ?: video.description,
             tags = tags?.takeIf(List<String>::isNotEmpty) ?: video.tags,
-            viewCount = viewCount ?: video.viewCount,
-            commentCount = commentCount ?: video.commentCount,
-            likeCount = likeCount ?: video.likeCount,
+            viewCount = if (hasAllCounts || video.countsKnown) (validView ?: video.viewCount) else video.viewCount,
+            commentCount = if (hasAllCounts || video.countsKnown) (validComment ?: video.commentCount) else video.commentCount,
+            likeCount = if (hasAllCounts || video.countsKnown) (validLike ?: video.likeCount) else video.likeCount,
             durationSeconds = durationSeconds?.takeIf { it > 0 } ?: video.durationSeconds,
             publishedAt = publishedAt?.takeIf(String::isNotBlank) ?: video.publishedAt,
             author = providerName?.takeIf(String::isNotBlank)
                 ?: resolvedCreator?.name?.takeIf(String::isNotBlank)
                 ?: video.author,
-            countsKnown = video.countsKnown || hasCounts,
+            countsKnown = countsKnown,
             creator = resolvedCreator,
         )
     }
@@ -165,7 +170,7 @@ class GuestPlaybackRepository internal constructor(
             video["height"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
         }.distinct().sortedDescending()
         val commentMetadata = data["comment"] as? JsonObject
-        val watchMetadata = parseWatchMetadata(data)
+        val watchMetadata = parseWatchMetadata(data, authenticated = authenticated, expectedVideoId = id)
         PlaybackSource(
             url = contentUrl,
             heights = heights,
@@ -182,6 +187,7 @@ class GuestPlaybackRepository internal constructor(
             likeCount = watchMetadata.likeCount,
             durationSeconds = watchMetadata.durationSeconds,
             publishedAt = watchMetadata.publishedAt,
+            viewerLiked = watchMetadata.viewerLiked,
         )
     }
 
@@ -279,9 +285,14 @@ private data class WatchVideoMetadata(
     val likeCount: Long? = null,
     val durationSeconds: Int? = null,
     val publishedAt: String? = null,
+    val viewerLiked: Boolean? = null,
 )
 
-private fun parseWatchMetadata(data: JsonObject): WatchVideoMetadata {
+private fun parseWatchMetadata(
+    data: JsonObject,
+    authenticated: Boolean = false,
+    expectedVideoId: String? = null,
+): WatchVideoMetadata {
     val video = data["video"] as? JsonObject
     val count = video?.get("count") as? JsonObject
     val thumbnail = video?.get("thumbnail") as? JsonObject
@@ -311,6 +322,7 @@ private fun parseWatchMetadata(data: JsonObject): WatchVideoMetadata {
     val providerName = creator?.name
         ?: channel?.text("name")?.trim()?.takeIf(String::isNotBlank)
         ?: owner?.text("nickname")?.trim()?.takeIf(String::isNotBlank)
+    val viewerLiked = if (authenticated) parseViewerLiked(data, video, expectedVideoId) else null
     return WatchVideoMetadata(
         title = video?.text("title")?.trim()?.takeIf(String::isNotBlank),
         description = video?.text("description")?.takeIf(String::isNotBlank),
@@ -323,7 +335,21 @@ private fun parseWatchMetadata(data: JsonObject): WatchVideoMetadata {
         likeCount = count?.long("like"),
         durationSeconds = video?.int("duration")?.takeIf { it > 0 },
         publishedAt = video?.text("registeredAt")?.trim()?.takeIf(String::isNotBlank),
+        viewerLiked = viewerLiked,
     )
+}
+
+private fun parseViewerLiked(
+    data: JsonObject,
+    video: JsonObject?,
+    expectedVideoId: String?,
+): Boolean? {
+    val viewerId = (data["viewer"] as? JsonObject)?.text("id").orEmpty()
+    if (!viewerId.all { it in '0'..'9' } || viewerId.toLongOrNull()?.let { it > 0 } != true) return null
+    val responseVideoId = video?.text("id")
+    if (expectedVideoId != null && responseVideoId != null && responseVideoId != expectedVideoId) return null
+    val like = (video?.get("viewer") as? JsonObject)?.get("like") as? JsonObject ?: return null
+    return (like["isLiked"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
 }
 
 private fun parseWatchCreator(

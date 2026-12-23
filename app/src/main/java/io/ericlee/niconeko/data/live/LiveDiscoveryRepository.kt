@@ -96,10 +96,17 @@ fun parseLiveProgramId(input: String): String? {
     val text = input.trim()
     if (validLiveId(text)) return text
     val url = text.toHttpUrlOrNull() ?: return null
-    if (url.host !in setOf("live.nicovideo.jp", "sp.live.nicovideo.jp") || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+    if (url.username.isNotEmpty() || url.password.isNotEmpty() ||
         url.port != if (url.isHttps) 443 else 80) return null
-    val match = LIVE_WATCH_PATH_PATTERN.matchEntire(url.encodedPath) ?: return null
-    return match.groupValues[1].takeIf(::validLiveId)
+    val host = url.host.lowercase()
+    val candidate = when (host) {
+        "live.nicovideo.jp", "live2.nicovideo.jp", "sp.live.nicovideo.jp" ->
+            LIVE_WATCH_PATH_PATTERN.matchEntire(url.encodedPath)?.groupValues?.getOrNull(1)
+        "nico.ms", "www.nico.ms" ->
+            LIVE_SHORT_PATH_PATTERN.matchEntire(url.encodedPath)?.groupValues?.getOrNull(1)
+        else -> null
+    } ?: return null
+    return candidate.takeIf(::validLiveId)
 }
 
 internal fun parseRecommendedLive(root: JsonObject): LivePage {
@@ -220,6 +227,7 @@ private fun checkLiveMeta(root: JsonObject) {
 
 private val LIVE_ID_PATTERN = Regex("lv[1-9][0-9]{0,18}")
 private val LIVE_WATCH_PATH_PATTERN = Regex("/watch/(lv[1-9][0-9]{0,18})/?")
+private val LIVE_SHORT_PATH_PATTERN = Regex("/(lv[1-9][0-9]{0,18})/?")
 
 private fun validLiveId(id: String) = LIVE_ID_PATTERN.matches(id) && id.removePrefix("lv").toLongOrNull() != null
 private fun normalizeLiveStatus(status: String?): String = when (status?.uppercase()) {

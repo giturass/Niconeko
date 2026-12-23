@@ -286,6 +286,7 @@ class LiveDiscoveryRepositoryTest {
 
     @Test fun `live id and official links are accepted while hostile or ambiguous links are rejected`() {
         for (input in listOf("lv351975792", " lv351975792 ", "https://live.nicovideo.jp/watch/lv351975792?ref=top",
+            "https://live2.nicovideo.jp/watch/lv351975792", "https://nico.ms/lv351975792",
             "https://sp.live.nicovideo.jp/watch/lv351975792/", "http://live.nicovideo.jp/watch/lv351975792")) {
             assertEquals("lv351975792", parseLiveProgramId(input))
         }

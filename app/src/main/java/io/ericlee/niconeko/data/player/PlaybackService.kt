@@ -236,6 +236,7 @@ internal class PlaybackSession(
     private var lastSaveElapsedMs: Long = 0L
     private val vodRecovery = if (!isLive) VodPlaybackRecovery(SystemClock::elapsedRealtime) else null
     private var vodRecoverJob: Job? = null
+    private var vodRecoverySeekPositionMs: Long? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableLoadState = MutableStateFlow(PlaybackLoadState())
     val loadState = mutableLoadState.asStateFlow()
@@ -348,6 +349,15 @@ internal class PlaybackSession(
                         mutableLoadState.value = mutableLoadState.value.copy(error = failure.message, reconnecting = false)
                     }
                 }
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (!isLive && vodRecoverJob?.isActive == true && reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        vodRecoverySeekPositionMs = newPosition.positionMs.coerceAtLeast(0L)
+                    }
+                }
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { savePosition() }
                 override fun onPlaybackStateChanged(playbackState: Int) { savePosition() }
             })
@@ -389,13 +399,13 @@ internal class PlaybackSession(
     /** Silently re-authorizes an expired VOD HLS session and resumes from the last playback position. */
     private fun recoverVodPlayback() {
         if (closed || isLive) return
-        val currentPos = player.currentPosition.coerceAtLeast(0L)
-        val shouldPlay = player.playWhenReady
+        val capturedPos = player.currentPosition.coerceAtLeast(0L)
+        vodRecoverySeekPositionMs = null
         vodRecoverJob?.cancel()
         mutableLoadState.value = mutableLoadState.value.copy(error = null, reconnecting = true)
         onAuthorizationStarted()
         vodRecoverJob = scope.launch {
-            val resumePositionMs = if (currentPos > 0L) currentPos else withContext(Dispatchers.IO) { positionStore.get(videoId) }
+            val storedPos = if (capturedPos > 0L) 0L else withContext(Dispatchers.IO) { positionStore.get(videoId) }
             val previousRepository = repository
             val nextRepository = GuestPlaybackRepository(sessionCookie = cookie)
             try {
@@ -409,17 +419,27 @@ internal class PlaybackSession(
                 previousRepository.close()
                 applyResolvedMetadata(source)
                 mutableLoadState.value = PlaybackLoadState(source = source, error = null, reconnecting = false)
+                val resumeState = resolveVodRecoveryResumeState(
+                    capturedPositionMs = capturedPos,
+                    storedPositionMs = storedPos,
+                    latestPositionMs = player.currentPosition.coerceAtLeast(0L),
+                    seekedPositionMs = vodRecoverySeekPositionMs,
+                    latestPlayWhenReady = player.playWhenReady,
+                )
+                vodRecoverySeekPositionMs = null
                 val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(nextRepository.client))
                     .setAllowChunklessPreparation(true)
                     .createMediaSource(mediaItem(source))
-                player.setMediaSource(mediaSource, resumePositionMs)
-                player.playWhenReady = shouldPlay
+                player.setMediaSource(mediaSource, resumeState.resumePositionMs)
+                player.playWhenReady = resumeState.shouldPlay
                 onAuthorizationFinished(true)
                 player.prepare()
             } catch (cancelled: CancellationException) {
+                vodRecoverySeekPositionMs = null
                 nextRepository.close()
                 throw cancelled
             } catch (failure: Exception) {
+                vodRecoverySeekPositionMs = null
                 nextRepository.close()
                 onAuthorizationFinished(false)
                 mutableLoadState.value = mutableLoadState.value.copy(

@@ -35,7 +35,7 @@ class VideoActionControllerTest {
         assertTrue(source.calls.isEmpty())
     }
 
-    @Test fun `menu action queries only its unknown relation before toggling and rejects duplicate taps`() = runTest {
+    @Test fun `menu action queries unknown relation syncs existing true without deleting and removes on next tap`() = runTest {
         val read = CompletableDeferred<Boolean>()
         val write = CompletableDeferred<Boolean>()
         val source = object : FakeSource() {
@@ -58,15 +58,23 @@ class VideoActionControllerTest {
         assertNull(controller.state.value[first.id]!!.watchLater)
         assertTrue(controller.state.value[first.id]!!.updating)
         assertEquals(0, changed)
+        // First tap when local state is unknown discovers remote=true: sync safely without destructive delete.
         read.complete(true)
+        advanceUntilIdle()
+        assertEquals(listOf("later:sm9"), source.calls)
+        assertEquals(true, controller.state.value[first.id]!!.watchLater)
+        assertNull(controller.state.value[first.id]!!.liked)
+        assertNull(controller.state.value[first.id]!!.favorite)
+        assertFalse(controller.state.value[first.id]!!.updating)
+        assertEquals(0, changed)
+        assertEquals("该视频已在账号稍后再看中，已同步状态", controller.feedback.value!!.message)
+        // Second explicit tap now knows state is true and removes it.
+        controller.toggleWatchLater(first)
         runCurrent()
         assertEquals(listOf("later:sm9", "setLater:sm9:false"), source.calls)
-        assertNull(controller.feedback.value)
         write.complete(false)
         advanceUntilIdle()
         assertEquals(false, controller.state.value[first.id]!!.watchLater)
-        assertNull(controller.state.value[first.id]!!.liked)
-        assertNull(controller.state.value[first.id]!!.favorite)
         assertFalse(controller.state.value[first.id]!!.updating)
         assertEquals(1, changed)
         assertEquals("已移出账号稍后再看", controller.feedback.value!!.message)
@@ -117,9 +125,14 @@ class VideoActionControllerTest {
         fail = false
         controller.toggleLike(first)
         advanceUntilIdle()
+        // First successful read discovers remote=true while local was unknown -> syncs without deleting.
+        assertEquals(listOf("like:sm9", "like:sm9"), source.calls)
+        assertEquals(true, controller.state.value[first.id]!!.liked)
+        assertFalse(controller.state.value[first.id]!!.requiresLogin)
+        controller.toggleLike(first)
+        advanceUntilIdle()
         assertEquals(listOf("like:sm9", "like:sm9", "setLike:sm9:false"), source.calls)
         assertEquals(false, controller.state.value[first.id]!!.liked)
-        assertFalse(controller.state.value[first.id]!!.requiresLogin)
     }
 
     @Test fun `ambiguous write failure clears relation and next action must requery before writing`() = runTest {
@@ -160,9 +173,34 @@ class VideoActionControllerTest {
         failWrite = false
         controller.toggleLike(first)
         advanceUntilIdle()
-        // The first write reached the service, so refreshed true must be canceled rather than added again.
+        // The first write reached the service, so refreshed true syncs locally without silently unliking.
+        assertEquals(listOf("like:sm9", "setLike:sm9:true", "like:sm9", "like:sm9"), source.calls)
+        assertEquals(true, controller.state.value[first.id]!!.liked)
+        assertEquals(1, changed)
+        // Next explicit tap removes the confirmed like.
+        controller.toggleLike(first)
+        advanceUntilIdle()
         assertEquals(listOf("like:sm9", "setLike:sm9:true", "like:sm9", "like:sm9", "setLike:sm9:false"), source.calls)
         assertEquals(false, controller.state.value[first.id]!!.liked)
+        assertEquals(2, changed)
+    }
+
+    @Test fun `explicit setWatchLater removes directly and seedLiked avoids redundant status read`() = runTest {
+        val source = FakeSource()
+        var changed = 0
+        val controller = VideoActionController(this, source) { changed++ }
+        controller.accountChanged(1, true)
+        controller.seedLiked(first, true)
+        assertEquals(true, controller.state.value[first.id]!!.liked)
+        controller.toggleLike(first)
+        advanceUntilIdle()
+        assertEquals(listOf("setLike:sm9:false"), source.calls)
+        assertEquals(false, controller.state.value[first.id]!!.liked)
+
+        controller.setWatchLater(second, desired = false)
+        advanceUntilIdle()
+        assertEquals(listOf("setLike:sm9:false", "setLater:sm10:false"), source.calls)
+        assertEquals(false, controller.state.value[second.id]!!.watchLater)
         assertEquals(2, changed)
     }
 

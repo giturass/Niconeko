@@ -168,6 +168,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
                 notificationsController.accountChanged(notificationUser, snapshot.revision)
                 socialController.select(snapshot.profile?.userId.takeIf { snapshot.hasSession }, snapshot.revision)
                 socialRelationsController.accountChanged(snapshot.revision, snapshot.hasSession)
+                actionRepository.invalidateCache()
                 actionController.accountChanged(snapshot.revision, snapshot.hasSession)
                 remoteLibraryController.accountChanged(snapshot.revision, snapshot.hasSession)
                 liveController.accountChanged(snapshot.revision, snapshot.hasSession)
@@ -406,7 +407,16 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         actionController.refresh(video)
     }
     fun cancelVideoActions() = actionController.cancel()
-    private fun onRemoteLibraryChanged() = actionController.invalidateFavorites()
+    private fun onRemoteLibraryChanged() {
+        actionRepository.invalidateCache()
+        actionController.invalidateFavorites()
+    }
+    fun onPlaybackLikeKnown(video: Video, liked: Boolean) {
+        if (!account.value.hasSession) return
+        actionRepository.rememberLikeStatus(video.id, liked)
+        actionController.accountChanged(account.value.revision, account.value.hasSession)
+        actionController.seedLiked(video, liked)
+    }
     fun selectRemoteLibrary(kind: String?) {
         remoteLibraryController.accountChanged(account.value.revision, account.value.hasSession)
         remoteLibraryController.select(kind)
@@ -444,6 +454,10 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleWatchLater(video: Video) {
         actionController.accountChanged(account.value.revision, account.value.hasSession)
         actionController.toggleWatchLater(video)
+    }
+    fun removeWatchLater(video: Video) {
+        actionController.accountChanged(account.value.revision, account.value.hasSession)
+        actionController.setWatchLater(video, desired = false)
     }
     fun clearSearchHistory() = preferences.clearSearchHistory()
     fun setThemeMode(mode: ThemeMode) = preferences.setThemeMode(mode)

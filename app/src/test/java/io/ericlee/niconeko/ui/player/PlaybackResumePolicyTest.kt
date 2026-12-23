@@ -1,5 +1,6 @@
 package io.ericlee.niconeko.ui.player
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,5 +57,35 @@ class PlaybackResumePolicyTest {
         assertFalse(shouldDisableVideoTrackInBackground(isLive = false, inPictureInPicture = true))
         assertFalse(shouldDisableVideoTrackInBackground(isLive = true, inPictureInPicture = false))
         assertFalse(shouldDisableVideoTrackInBackground(isLive = true, inPictureInPicture = true))
+    }
+
+    @Test fun `toggle playback checks ended state before playWhenReady`() {
+        assertEquals(
+            TogglePlaybackAction.ReplayFromStart,
+            resolveTogglePlaybackAction(isEnded = true, playWhenReady = true, isLive = false),
+        )
+        assertEquals(
+            TogglePlaybackAction.ReplayFromStart,
+            resolveTogglePlaybackAction(isEnded = true, playWhenReady = false, isLive = false),
+        )
+        assertEquals(
+            TogglePlaybackAction.RestartLive,
+            resolveTogglePlaybackAction(isEnded = true, playWhenReady = true, isLive = true),
+        )
+        assertEquals(
+            TogglePlaybackAction.Pause,
+            resolveTogglePlaybackAction(isEnded = false, playWhenReady = true, isLive = false),
+        )
+        assertEquals(
+            TogglePlaybackAction.Play,
+            resolveTogglePlaybackAction(isEnded = false, playWhenReady = false, isLive = false),
+        )
+    }
+
+    @Test fun `player ui updates run only when foreground started or in pip`() {
+        assertTrue(shouldRunPlayerUiUpdates(isForegroundStarted = true, inPictureInPicture = false))
+        assertTrue(shouldRunPlayerUiUpdates(isForegroundStarted = false, inPictureInPicture = true))
+        assertTrue(shouldRunPlayerUiUpdates(isForegroundStarted = true, inPictureInPicture = true))
+        assertFalse(shouldRunPlayerUiUpdates(isForegroundStarted = false, inPictureInPicture = false))
     }
 }

@@ -33,7 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import io.ericlee.niconeko.ui.navigation.DeepLinkRequest
 import io.ericlee.niconeko.ui.navigation.DeepLinkTarget
-import io.ericlee.niconeko.ui.navigation.parseNiconicoDeepLink
+import io.ericlee.niconeko.ui.navigation.parseDirectNavigationTarget
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
@@ -63,7 +63,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.ericlee.niconeko.data.*
 import io.ericlee.niconeko.data.live.LiveProgram
-import io.ericlee.niconeko.data.live.parseLiveProgramId
 import io.ericlee.niconeko.data.live.toPlaybackItem
 import io.ericlee.niconeko.ui.components.*
 import io.ericlee.niconeko.ui.notifications.NotificationAction
@@ -422,21 +421,6 @@ fun NicoApp(
     val openLive: (LiveProgram) -> Unit = { program ->
         openVideo(program.toPlaybackItem())
     }
-    val searchVideo: (String) -> Unit = { input ->
-        val id = parseDirectVideoId(input)
-        if (id == null) model.search(input)
-        else openVideo(Video(id, id, "", countsKnown = false))
-    }
-    val searchVideoAll: (String) -> Unit = { input ->
-        val id = parseDirectVideoId(input)
-        if (id == null) model.searchAll(input)
-        else openVideo(Video(id, id, "", countsKnown = false))
-    }
-    val searchLive: (String) -> Unit = { input ->
-        val id = parseLiveProgramId(input)
-        if (id == null) model.searchLive(input)
-        else openLive(LiveProgram(id = id, title = id))
-    }
     val openCreator: (Creator) -> Unit = {
         if (it.isValid) {
             translationModel.cancelPending()
@@ -444,6 +428,25 @@ fun NicoApp(
             selectedProfile = SaveableJson.encodeToString(it)
             minimized = video != null
         }
+    }
+    val openDeepLink: (DeepLinkTarget) -> Unit = { target ->
+        when (target) {
+            is DeepLinkTarget.Video -> openVideo(Video(target.id, target.id, "", countsKnown = false))
+            is DeepLinkTarget.Live -> openLive(LiveProgram(id = target.id, title = target.id))
+            is DeepLinkTarget.User -> openCreator(target.creator)
+        }
+    }
+    val searchVideo: (String) -> Unit = { input ->
+        val direct = parseDirectNavigationTarget(input)
+        if (direct == null) model.search(input) else openDeepLink(direct)
+    }
+    val searchVideoAll: (String) -> Unit = { input ->
+        val direct = parseDirectNavigationTarget(input)
+        if (direct == null) model.searchAll(input) else openDeepLink(direct)
+    }
+    val searchLive: (String) -> Unit = { input ->
+        val direct = parseDirectNavigationTarget(input)
+        if (direct == null) model.searchLive(input) else openDeepLink(direct)
     }
     val closeCreator: () -> Unit = {
         translationModel.cancelPending()
@@ -476,13 +479,6 @@ fun NicoApp(
             model.selectSocialTab(tab)
         }
     }
-    val openDeepLink: (DeepLinkTarget) -> Unit = { target ->
-        when (target) {
-            is DeepLinkTarget.Video -> openVideo(Video(target.id, target.id, "", countsKnown = false))
-            is DeepLinkTarget.Live -> openLive(LiveProgram(id = target.id, title = target.id))
-            is DeepLinkTarget.User -> openCreator(target.creator)
-        }
-    }
     LaunchedEffect(deepLinkRequest) {
         val request = deepLinkRequest ?: return@LaunchedEffect
         openDeepLink(request.target)
@@ -509,7 +505,7 @@ fun NicoApp(
                 selectedProfile = null
                 profileReturnVideoId = null
                 searching = true
-                model.searchAll(action.query)
+                model.searchAll(action.query, scope = action.scope)
             }
             NotificationAction.OpenRanking -> navigate(Destination.Ranking)
             NotificationAction.OpenLiveFeed -> {
@@ -803,7 +799,7 @@ fun NicoApp(
                             profileReturnVideoId = null
                             minimized = true
                             searching = true
-                            model.searchAll(tag)
+                            model.searchAll(tag, scope = SearchScope.Tag)
                         },
                         onOpenVideo = openVideo,
                         onOpenDeepLink = openDeepLink,

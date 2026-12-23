@@ -49,3 +49,36 @@ internal class VodPlaybackRecovery(
         private val EXPIRATION_HTTP_STATUSES = setOf(401, 403, 410)
     }
 }
+
+internal data class VodRecoveryResumeState(
+    val resumePositionMs: Long,
+    val shouldPlay: Boolean,
+)
+
+/**
+ * Resolves the position and playWhenReady to apply after silent VOD re-authorization completes.
+ *
+ * Never overrides user pause/play commands or sleep-timer pauses issued while re-authorization
+ * was in flight, and honors any seek performed during re-authorization.
+ */
+internal fun resolveVodRecoveryResumeState(
+    capturedPositionMs: Long,
+    storedPositionMs: Long,
+    latestPositionMs: Long,
+    seekedPositionMs: Long?,
+    latestPlayWhenReady: Boolean,
+): VodRecoveryResumeState {
+    val safeCaptured = capturedPositionMs.coerceAtLeast(0L)
+    val safeStored = storedPositionMs.coerceAtLeast(0L)
+    val safeLatest = latestPositionMs.coerceAtLeast(0L)
+    val resumePosition = when {
+        seekedPositionMs != null -> seekedPositionMs.coerceAtLeast(0L)
+        safeLatest != safeCaptured && safeLatest > 0L -> safeLatest
+        safeCaptured > 0L -> safeCaptured
+        else -> safeStored
+    }
+    return VodRecoveryResumeState(
+        resumePositionMs = resumePosition,
+        shouldPlay = latestPlayWhenReady,
+    )
+}

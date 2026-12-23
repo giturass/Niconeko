@@ -347,4 +347,60 @@ class DanmakuLayoutTest {
         cache.getOrCompute(largerText, withNewComment, { 0f }, measureStyledWidth = measureStyled)
         assertEquals(listOf("first", "second", "third"), measured)
     }
+
+    @Test fun `layout measures translated display text width and applies blocked words to translations`() {
+        val translations = mapOf(
+            "草" to "哈哈哈哈哈哈哈哈哈哈哈哈哈哈哈哈",
+            "ネタバレ" to "含剧透内容",
+        )
+        val comments = listOf(
+            DanmakuComment("c1", "草", 1_000L, emptyList()),
+            DanmakuComment("c2", "次", 1_400L, emptyList()),
+            DanmakuComment("c3", "ネタバレ", 2_000L, emptyList()),
+        )
+        val layoutOriginal = layoutDanmaku(
+            comments = comments,
+            blockedWords = setOf("剧透"),
+            density = 1f,
+            viewportWidth = 600f,
+            lanes = 4,
+            textSize = 24f,
+            measureWidth = { it.length * 24f },
+        )
+        // Without translation resolver, "草" (24px) clears quickly and "ネタバレ" is not blocked.
+        assertEquals(3, layoutOriginal.size)
+
+        val layoutTranslated = layoutDanmaku(
+            comments = comments,
+            blockedWords = setOf("剧透"),
+            density = 1f,
+            viewportWidth = 600f,
+            lanes = 4,
+            textSize = 24f,
+            measureWidth = { it.length * 24f },
+            resolveDisplayText = { translations[it] },
+        )
+        // "ネタバレ" is filtered because its translated text contains "剧透".
+        assertEquals(2, layoutTranslated.size)
+        // Original text is preserved as lookup key, while width reflects translated text and separates lanes.
+        assertEquals("草", layoutTranslated[0].text)
+        assertEquals(translations["草"]!!.length * 24f, layoutTranslated[0].width, 0.01f)
+        assertNotEquals(layoutTranslated[0].lane, layoutTranslated[1].lane)
+    }
+
+    @Test fun `width cache enforces strict LRU cap even on single batch exceeding cap`() {
+        val cache = DanmakuLayoutCache(maxWidthCacheEntries = 8)
+        val config = DanmakuLayoutConfig(
+            blockedWords = emptySet(),
+            density = 1f,
+            viewportWidth = 1000f,
+            lanes = 8,
+            textSize = 24f,
+        )
+        val comments = (1..50).map { i ->
+            DanmakuComment("c$i", "distinct_comment_$i", i * 100L, emptyList())
+        }
+        cache.getOrCompute(config, comments, measureWidth = { it.length * 10f })
+        assertTrue(cache.widthCacheSize() <= 8)
+    }
 }

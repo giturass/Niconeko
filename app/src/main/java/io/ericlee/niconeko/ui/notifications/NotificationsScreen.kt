@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import io.ericlee.niconeko.data.account.AccountState
+import io.ericlee.niconeko.data.notifications.NotificationErrorKind
 import io.ericlee.niconeko.data.notifications.NotificationItem
 import io.ericlee.niconeko.data.notifications.NotificationsState
 import io.ericlee.niconeko.ui.components.EmptyPanel
@@ -44,8 +45,11 @@ internal fun NotificationsScreen(
 ) {
     val list = rememberLazyListState()
     LaunchedEffect(account.revision) { list.scrollToItem(0) }
+    val pagingError = state.error != null && state.errorKind == NotificationErrorKind.LoadMore
+    val refreshError = state.error != null && state.errorKind == NotificationErrorKind.Refresh
+    val actionError = state.error != null && state.errorKind == NotificationErrorKind.MarkRead
     val canLoadMore = account.hasSession && !state.requiresLogin && state.hasMore &&
-        !state.loading && !state.loadingMore && state.error == null
+        !state.loading && !state.loadingMore && !pagingError && !refreshError
     LaunchedEffect(list, state.items.size, canLoadMore) {
         if (canLoadMore) snapshotFlow {
             val layout = list.layoutInfo
@@ -86,6 +90,46 @@ internal fun NotificationsScreen(
                         }
                     }
                 } else {
+                    if (actionError) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = state.error.orEmpty(),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                )
+                            }
+                        }
+                    } else if (refreshError && state.items.isNotEmpty()) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = state.error.orEmpty(),
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = onRefresh) {
+                                        Text("重新刷新")
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(state.items, key = { it.id }) { item ->
                         NotificationCard(
                             item = item,
@@ -101,8 +145,13 @@ internal fun NotificationsScreen(
                     item {
                         when {
                             state.loading -> Unit
-                            state.error != null -> EmptyPanel(NicoSymbol.Bell, "消息通知加载失败", state.error) {
-                                Button(onClick = if (state.hasMore && state.items.isNotEmpty()) onLoadMore else onRefresh) {
+                            pagingError -> EmptyPanel(NicoSymbol.Bell, "更多通知加载失败", state.error.orEmpty()) {
+                                Button(onClick = if (state.hasMore) onLoadMore else onRefresh) {
+                                    Text(if (state.hasMore) "重试加载更多" else "重新刷新")
+                                }
+                            }
+                            refreshError && state.items.isEmpty() -> EmptyPanel(NicoSymbol.Bell, "消息通知加载失败", state.error.orEmpty()) {
+                                Button(onClick = onRefresh) {
                                     Text("重试")
                                 }
                             }

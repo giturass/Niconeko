@@ -48,19 +48,22 @@ class TranslationCoordinator(
     private var cacheClearJob: Job? = null
     private var generation = 0
 
+    private fun safePeekMemory(text: String): String? =
+        if (cacheClearJob?.isActive == true) null else peekMemory(text)
+
     fun stateFor(text: String): StateFlow<TranslationState?> {
         if (text.isBlank()) return BLANK_STATE
         val existing = flows[text]
         if (existing != null) {
             if (existing.value == null) {
-                val cached = states[text] ?: peekMemory(text)?.let {
+                val cached = states[text] ?: safePeekMemory(text)?.let {
                     TranslationState(translated = it).also { resolved -> putState(text, resolved) }
                 }
                 if (cached != null) existing.value = cached
             }
             return existing.asStateFlow()
         }
-        val initial = states[text] ?: peekMemory(text)?.let {
+        val initial = states[text] ?: safePeekMemory(text)?.let {
             TranslationState(translated = it).also { resolved -> putState(text, resolved) }
         }
         val created = MutableStateFlow(initial)
@@ -78,7 +81,7 @@ class TranslationCoordinator(
             }
             return
         }
-        peekMemory(text)?.let { cached ->
+        safePeekMemory(text)?.let { cached ->
             update(text, TranslationState(translated = cached))
             return
         }
@@ -89,7 +92,7 @@ class TranslationCoordinator(
     fun translateComment(text: String) {
         if (text.isBlank()) return
         if (states[text] != null || text in activeTexts) return
-        peekMemory(text)?.let { cached ->
+        safePeekMemory(text)?.let { cached ->
             update(text, TranslationState(translated = cached))
             return
         }
@@ -126,7 +129,7 @@ class TranslationCoordinator(
             }
             val existing = states[text]
             if (existing?.translated != null || existing?.loading == true) continue
-            val cached = peekMemory(text)
+            val cached = safePeekMemory(text)
             if (cached != null) {
                 update(text, TranslationState(translated = cached))
                 continue

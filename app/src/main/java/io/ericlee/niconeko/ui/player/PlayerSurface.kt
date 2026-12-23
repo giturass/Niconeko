@@ -107,6 +107,7 @@ internal fun PlayerSurface(
     translationRevisionProvider: () -> Long = { 0L },
     onRequestCommentTranslationBatch: ((List<String>) -> Unit)? = null,
     danmakuLayoutCache: DanmakuLayoutCache = remember { DanmakuLayoutCache() },
+    uiActive: Boolean = true,
 ) {
     val context = LocalContext.current
     val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
@@ -129,11 +130,14 @@ internal fun PlayerSurface(
     val originalBrightness = remember(window) { window?.attributes?.screenBrightness }
     fun togglePlayback() {
         if (player.isReleased) return
-        if (player.playWhenReady) player.pause()
-        else if (isLive && player.playbackState == Player.STATE_ENDED) onRetry()
-        else {
-            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-            player.play()
+        when (resolveTogglePlaybackAction(player.playbackState == Player.STATE_ENDED, player.playWhenReady, isLive)) {
+            TogglePlaybackAction.RetryLive -> onRetry()
+            TogglePlaybackAction.ReplayFromStart -> {
+                player.seekTo(0)
+                player.play()
+            }
+            TogglePlaybackAction.Pause -> player.pause()
+            TogglePlaybackAction.Play -> player.play()
         }
     }
     LaunchedEffect(window, minimized) {
@@ -226,6 +230,7 @@ internal fun PlayerSurface(
             translationRevisionProvider = translationRevisionProvider,
             onRequestTranslationBatch = onRequestCommentTranslationBatch,
             layoutCache = danmakuLayoutCache,
+            uiActive = uiActive,
         )
         if (!inPictureInPicture && !minimized) Box(Modifier.fillMaxSize()
             .semantics {

@@ -90,6 +90,7 @@ fun VideoDetailScreen(
     onToggleLike: () -> Unit = {},
     onRefreshActions: () -> Unit = {},
     onVideoMetadata: (Video) -> Unit = {},
+    onPlaybackLikeKnown: (Boolean) -> Unit = {},
     onLiveEnded: () -> Unit = {},
     onOpenVideo: (Video) -> Unit = {},
     onOpenDeepLink: (DeepLinkTarget) -> Unit = {},
@@ -206,6 +207,7 @@ fun VideoDetailScreen(
                         sessionCookie = sessionCookie,
                         onLogin = onLogin,
                         onPlaybackMetadata = { source ->
+                            source.viewerLiked?.let(onPlaybackLikeKnown)
                             val updated = source.mergeInto(displayVideo)
                             if (updated != displayVideo) {
                                 displayVideo = updated
