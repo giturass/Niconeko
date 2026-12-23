@@ -387,7 +387,14 @@ class GuestPlaybackRepositoryTest {
                 val placeholder = Video("sm9", "sm9", "", countsKnown = false)
                 val merged = source.mergeInto(placeholder)
                 assertFalse(merged.countsKnown)
-                assertEquals(1234L, merged.viewCount)
+                assertEquals(0L, merged.viewCount)
+
+                val known = Video("sm9", "sm9", "", viewCount = 10L, commentCount = 20L, likeCount = 30L, countsKnown = true)
+                val mergedKnown = source.mergeInto(known)
+                assertTrue(mergedKnown.countsKnown)
+                assertEquals(1234L, mergedKnown.viewCount)
+                assertEquals(20L, mergedKnown.commentCount)
+                assertEquals(30L, mergedKnown.likeCount)
             }
         }
     }

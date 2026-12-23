@@ -67,7 +67,7 @@ class VideoActionControllerTest {
         assertNull(controller.state.value[first.id]!!.favorite)
         assertFalse(controller.state.value[first.id]!!.updating)
         assertEquals(0, changed)
-        assertEquals("该视频已在账号稍后再看中，已同步状态", controller.feedback.value!!.message)
+        assertEquals("已在账号稍后再看，再次点击可移出", controller.feedback.value!!.message)
         // Second explicit tap now knows state is true and removes it.
         controller.toggleWatchLater(first)
         runCurrent()
