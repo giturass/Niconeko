@@ -333,6 +333,128 @@ internal fun layoutDanmaku(
     measureStyledWidth = measureStyledWidth,
 )
 
+internal data class DanmakuLayoutConfig(
+    val blockedWords: Set<String>,
+    val density: Float,
+    val viewportWidth: Float,
+    val lanes: Int,
+    val textSize: Float,
+    val scrollDurationMs: Float = 7000f,
+    val showScroll: Boolean = true,
+    val showTop: Boolean = true,
+    val showBottom: Boolean = true,
+    val showColored: Boolean = true,
+)
+
+internal fun sameDanmakuLayoutInputs(
+    first: List<DanmakuComment>,
+    second: List<DanmakuComment>,
+): Boolean {
+    if (first === second) return true
+    if (first.size != second.size) return false
+    for (index in first.indices) {
+        val a = first[index]
+        val b = second[index]
+        if (a === b) continue
+        if (a.id != b.id ||
+            a.positionMs != b.positionMs ||
+            a.score != b.score ||
+            a.body != b.body ||
+            a.commands != b.commands
+        ) {
+            return false
+        }
+    }
+    return true
+}
+
+/** Caches VOD danmaku layout geometry and styled text widths so metadata-only updates skip reflow. */
+class DanmakuLayoutCache(private val maxEntries: Int = 4) {
+    private data class WidthKey(val text: String, val scaleBits: Int, val font: Int)
+    private class Entry(var comments: List<DanmakuComment>, val layout: List<LaidOutComment>)
+
+    private val lock = Any()
+    private val entries = object : LinkedHashMap<DanmakuLayoutConfig, Entry>(maxEntries + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DanmakuLayoutConfig, Entry>?): Boolean =
+            size > maxEntries
+    }
+    private var widthCacheTextSize: Float = Float.NaN
+    private val widthCache = HashMap<WidthKey, Float>()
+
+    internal fun peek(config: DanmakuLayoutConfig, comments: List<DanmakuComment>): List<LaidOutComment>? {
+        if (comments.isEmpty() || config.viewportWidth <= 0f || config.lanes <= 0) return emptyList()
+        synchronized(lock) {
+            val entry = entries[config] ?: return null
+            if (!sameDanmakuLayoutInputs(entry.comments, comments)) return null
+            entry.comments = comments
+            return entry.layout
+        }
+    }
+
+    internal fun getOrCompute(
+        config: DanmakuLayoutConfig,
+        comments: List<DanmakuComment>,
+        measureWidth: (String) -> Float,
+        checkActive: () -> Unit = {},
+        measureStyledWidth: ((String, Float, Int) -> Float)? = null,
+    ): List<LaidOutComment> {
+        peek(config, comments)?.let { return it }
+        val knownWidths = synchronized(lock) {
+            if (widthCacheTextSize == config.textSize) HashMap(widthCache) else HashMap()
+        }
+        val newWidths = HashMap<WidthKey, Float>()
+        val cachedMeasureStyled: (String, Float, Int) -> Float = { text, scale, font ->
+            val key = WidthKey(text, scale.toBits(), font)
+            knownWidths[key] ?: (measureStyledWidth?.invoke(text, scale, font) ?: (measureWidth(text) * scale)).also { measured ->
+                knownWidths[key] = measured
+                newWidths[key] = measured
+            }
+        }
+        val computed = layoutDanmaku(
+            comments = comments,
+            blockedWords = config.blockedWords,
+            density = config.density,
+            viewportWidth = config.viewportWidth,
+            lanes = config.lanes,
+            textSize = config.textSize,
+            measureWidth = measureWidth,
+            checkActive = checkActive,
+            measureStyledWidth = cachedMeasureStyled,
+            scrollDurationMs = config.scrollDurationMs,
+            showScroll = config.showScroll,
+            showTop = config.showTop,
+            showBottom = config.showBottom,
+            showColored = config.showColored,
+        )
+        synchronized(lock) {
+            entries[config] = Entry(comments, computed)
+            if (newWidths.isNotEmpty()) {
+                if (widthCacheTextSize != config.textSize) {
+                    widthCache.clear()
+                    widthCacheTextSize = config.textSize
+                }
+                if (widthCache.size + newWidths.size > MAX_WIDTH_CACHE_ENTRIES) {
+                    widthCache.clear()
+                }
+                widthCache.putAll(newWidths)
+            }
+        }
+        return computed
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            entries.clear()
+            widthCache.clear()
+            widthCacheTextSize = Float.NaN
+        }
+    }
+
+    private companion object {
+        const val MAX_WIDTH_CACHE_ENTRIES = 4096
+    }
+}
+
 internal fun hasActiveDanmaku(layout: List<LaidOutComment>, positionMs: Long, scrollDurationMs: Long): Boolean {
     if (layout.isEmpty()) return false
     val lookback = maxOf(scrollDurationMs, 4000L)
@@ -541,6 +663,7 @@ fun DanmakuOverlay(
     translateText: ((String) -> String?)? = null,
     translationRevisionProvider: () -> Long = { 0L },
     onRequestTranslationBatch: ((List<String>) -> Unit)? = null,
+    layoutCache: DanmakuLayoutCache = remember { DanmakuLayoutCache() },
 ) {
     if (!settings.enabled) return
     val density = LocalDensity.current
@@ -576,22 +699,11 @@ fun DanmakuOverlay(
         val lanes = (height * settings.areaFraction / laneHeight).toInt().coerceIn(1, 12)
         val scrollDurationMs = (7000f / settings.speedScale.coerceIn(0.5f, 1.5f))
         val scrollDurationLong = scrollDurationMs.toLong()
-        val filterKey = remember(
-            settings.blockedWords, settings.density, textSize,
-            settings.speedScale, settings.showScroll, settings.showTop, settings.showBottom, settings.showColored,
+        val layoutConfig = remember(
+            settings.blockedWords, settings.density, width, lanes, textSize,
+            scrollDurationMs, settings.showScroll, settings.showTop, settings.showBottom, settings.showColored,
         ) {
-            listOf(
-                settings.blockedWords, settings.density, textSize,
-                settings.speedScale, settings.showScroll, settings.showTop, settings.showBottom, settings.showColored,
-            )
-        }
-        var layout by remember { mutableStateOf<List<LaidOutComment>>(emptyList()) }
-        LaunchedEffect(isLive, filterKey, width, lanes) {
-            if (width <= 0f || lanes <= 0) {
-                layout = emptyList()
-                return@LaunchedEffect
-            }
-            val layouter = if (isLive) IncrementalDanmakuLayouter(
+            DanmakuLayoutConfig(
                 blockedWords = settings.blockedWords,
                 density = settings.density,
                 viewportWidth = width,
@@ -602,6 +714,30 @@ fun DanmakuOverlay(
                 showTop = settings.showTop,
                 showBottom = settings.showBottom,
                 showColored = settings.showColored,
+            )
+        }
+        var layout by remember(layoutCache) {
+            mutableStateOf(
+                if (!isLive && width > 0f && lanes > 0) layoutCache.peek(layoutConfig, comments).orEmpty()
+                else emptyList(),
+            )
+        }
+        LaunchedEffect(isLive, layoutConfig, layoutCache) {
+            if (width <= 0f || lanes <= 0) {
+                layout = emptyList()
+                return@LaunchedEffect
+            }
+            val layouter = if (isLive) IncrementalDanmakuLayouter(
+                blockedWords = layoutConfig.blockedWords,
+                density = layoutConfig.density,
+                viewportWidth = layoutConfig.viewportWidth,
+                lanes = layoutConfig.lanes,
+                textSize = layoutConfig.textSize,
+                scrollDurationMs = layoutConfig.scrollDurationMs,
+                showScroll = layoutConfig.showScroll,
+                showTop = layoutConfig.showTop,
+                showBottom = layoutConfig.showBottom,
+                showColored = layoutConfig.showColored,
             ) else null
             snapshotFlow { currentComments }
                 .conflate()
@@ -611,14 +747,20 @@ fun DanmakuOverlay(
                         layout = emptyList()
                         return@collect
                     }
+                    if (layouter == null) {
+                        layoutCache.peek(layoutConfig, incomingComments)?.let { cached ->
+                            layout = cached
+                            return@collect
+                        }
+                    }
                     layout = withContext(Dispatchers.Default) {
                         val measuringPaint = Paint().apply {
-                            this.textSize = textSize
+                            this.textSize = layoutConfig.textSize
                             typeface = android.graphics.Typeface.DEFAULT_BOLD
                         }
                         val measureWidth: (String) -> Float = { measuringPaint.measureText(it) }
                         val measureStyledWidth: (String, Float, Int) -> Float = { text, scale, font ->
-                            measuringPaint.textSize = textSize * scale
+                            measuringPaint.textSize = layoutConfig.textSize * scale
                             measuringPaint.typeface = typefaces[font]
                             measuringPaint.measureText(text)
                         }
@@ -630,21 +772,12 @@ fun DanmakuOverlay(
                                 measureStyledWidth = measureStyledWidth,
                             )
                         } else {
-                            layoutDanmaku(
+                            layoutCache.getOrCompute(
+                                config = layoutConfig,
                                 comments = incomingComments,
-                                blockedWords = settings.blockedWords,
-                                density = settings.density,
-                                viewportWidth = width,
-                                lanes = lanes,
-                                textSize = textSize,
                                 measureWidth = measureWidth,
                                 checkActive = { coroutineContext.ensureActive() },
                                 measureStyledWidth = measureStyledWidth,
-                                scrollDurationMs = scrollDurationMs,
-                                showScroll = settings.showScroll,
-                                showTop = settings.showTop,
-                                showBottom = settings.showBottom,
-                                showColored = settings.showColored,
                             )
                         }
                     }

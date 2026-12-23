@@ -106,6 +106,7 @@ internal fun PlayerSurface(
     translateCommentText: ((String) -> String?)? = null,
     translationRevisionProvider: () -> Long = { 0L },
     onRequestCommentTranslationBatch: ((List<String>) -> Unit)? = null,
+    danmakuLayoutCache: DanmakuLayoutCache = remember { DanmakuLayoutCache() },
 ) {
     val context = LocalContext.current
     val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
@@ -224,6 +225,7 @@ internal fun PlayerSurface(
             translateText = translateCommentText,
             translationRevisionProvider = translationRevisionProvider,
             onRequestTranslationBatch = onRequestCommentTranslationBatch,
+            layoutCache = danmakuLayoutCache,
         )
         if (!inPictureInPicture && !minimized) Box(Modifier.fillMaxSize()
             .semantics {

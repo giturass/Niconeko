@@ -789,9 +789,9 @@ fun NicoApp(
                         onBack = { minimized = true },
                         onLogin = openAccountLogin,
                         onOpenCreator = openCreator,
-                        onLiveMetadata = { updated ->
+                        onVideoMetadata = { updated ->
                             val current = selectedVideo?.let(::decodeSavedVideo)
-                            if (current != null && current.id == updated.id && current.isLive) {
+                            if (current != null && current.id == updated.id && current != updated) {
                                 selectedVideo = SaveableJson.encodeToString(updated)
                             }
                         },

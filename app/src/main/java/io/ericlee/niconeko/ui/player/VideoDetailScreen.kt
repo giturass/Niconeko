@@ -89,14 +89,16 @@ fun VideoDetailScreen(
     actionState: VideoActionState? = null,
     onToggleLike: () -> Unit = {},
     onRefreshActions: () -> Unit = {},
-    onLiveMetadata: (Video) -> Unit = {},
+    onVideoMetadata: (Video) -> Unit = {},
     onLiveEnded: () -> Unit = {},
     onOpenVideo: (Video) -> Unit = {},
     onOpenDeepLink: (DeepLinkTarget) -> Unit = {},
 ) {
     val context = LocalContext.current
-    var liveInfo by remember(video.id) { mutableStateOf(video) }
-    val displayVideo = if (video.isLive) liveInfo else video
+    var displayVideo by remember(video.id) { mutableStateOf(video) }
+    LaunchedEffect(video) {
+        if (video != displayVideo) displayVideo = video
+    }
     val inPictureInPicture = rememberPictureInPictureMode()
     val screenController = remember(video.id) { PlayerScreenController() }
     val fullscreen by screenController.fullscreen.collectAsState()
@@ -192,7 +194,7 @@ fun VideoDetailScreen(
                 key(video.id, reload) {
                     NativePlayer(
                         videoId = video.id,
-                        playbackVideo = video,
+                        playbackVideo = displayVideo,
                         reloadToken = reload,
                         minimized = mini, onExpand = onExpand, onCloseMini = onCloseMini,
                         onRetry = { reload++ },
@@ -203,13 +205,12 @@ fun VideoDetailScreen(
                         onPortraitVideoChanged = { portraitVideo = it },
                         sessionCookie = sessionCookie,
                         onLogin = onLogin,
-                        onLiveMetadata = { title, descriptionText, provider, liveCreator ->
-                            val updated = liveInfo.copy(title = title.ifBlank { liveInfo.title },
-                                description = descriptionText.ifBlank { liveInfo.description },
-                                author = provider.ifBlank { liveInfo.author },
-                                creator = liveCreator?.takeIf(Creator::isValid) ?: liveInfo.creator)
-                            liveInfo = updated
-                            onLiveMetadata(updated)
+                        onPlaybackMetadata = { source ->
+                            val updated = source.mergeInto(displayVideo)
+                            if (updated != displayVideo) {
+                                displayVideo = updated
+                                onVideoMetadata(updated)
+                            }
                         },
                         onLiveEnded = onLiveEnded,
                         retainExistingSession = retainExistingSession,
@@ -257,14 +258,14 @@ fun VideoDetailScreen(
                                 }
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (video.countsKnown && !video.isLive) {
-                                    MetadataCount(NicoSymbol.Play, video.viewCount, "播放")
-                                    MetadataCount(video.likeCount, "点赞") {
+                                if (displayVideo.countsKnown && !displayVideo.isLive) {
+                                    MetadataCount(NicoSymbol.Play, displayVideo.viewCount, "播放")
+                                    MetadataCount(displayVideo.likeCount, "点赞") {
                                         Icon(Icons.Default.Favorite, null, modifier = Modifier.size(14.dp))
                                     }
-                                    MetadataCount(NicoSymbol.Comment, video.commentCount, "弹幕")
+                                    MetadataCount(NicoSymbol.Comment, displayVideo.commentCount, "弹幕")
                                 }
-                                video.publishedAt.take(10).takeIf(String::isNotBlank)?.let {
+                                displayVideo.publishedAt.take(10).takeIf(String::isNotBlank)?.let {
                                     Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -275,7 +276,7 @@ fun VideoDetailScreen(
                     }
                     if (detailsExpanded) item(key = "description") {
                         TranslatedDescriptionSection(
-                            video = video,
+                            video = displayVideo,
                             description = description,
                             showChinese = showChinese,
                             translationModel = translationModel,
@@ -321,10 +322,10 @@ fun VideoDetailScreen(
                             }
                         }
                     }
-                    if (video.tags.isNotEmpty()) item(key = "tags") {
+                    if (displayVideo.tags.isNotEmpty()) item(key = "tags") {
                         TranslatedTagsSection(
-                            videoId = video.id,
-                            tags = video.tags,
+                            videoId = displayVideo.id,
+                            tags = displayVideo.tags,
                             showChinese = showChinese,
                             translationModel = translationModel,
                             onTagClick = onTagClick,

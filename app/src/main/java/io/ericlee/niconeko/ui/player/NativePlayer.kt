@@ -49,7 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import io.ericlee.niconeko.data.Video
-import io.ericlee.niconeko.data.Creator
+import io.ericlee.niconeko.data.player.PlaybackSource
 import io.ericlee.niconeko.data.player.PlaybackService
 import io.ericlee.niconeko.data.player.PlaybackSession
 import io.ericlee.niconeko.data.player.PlaybackQualityPreferences
@@ -67,7 +67,7 @@ import io.ericlee.niconeko.ui.translation.TranslationViewModel
 internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifier = Modifier,
     sessionCookie: String? = null,
     onLogin: () -> Unit = {},
-    onLiveMetadata: (String, String, String, Creator?) -> Unit = { _, _, _, _ -> },
+    onPlaybackMetadata: (PlaybackSource) -> Unit = {},
     onLiveEnded: () -> Unit = {},
     videoTitle: String = "",
     onBack: () -> Unit = {},
@@ -187,7 +187,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
         NativePlayerContent(videoId, onRetry, modifier, videoTitle,
             onBack, onShare, fullscreen, onToggleFullscreen, onExitFullscreen,
             onPortraitVideoChanged, danmaku, onDanmakuChange,
-            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, commentNicoruRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, onLiveEnded, commentBridge, challengeController, translationModel)
+            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, commentNicoruRepository, !sessionCookie.isNullOrBlank(), onLogin, onPlaybackMetadata, onLiveEnded, commentBridge, challengeController, translationModel)
     }
 }
 
@@ -207,7 +207,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     commentNicoruRepository: CommentNicoruRepository,
     authenticated: Boolean,
     onLogin: () -> Unit,
-    onLiveMetadata: (String, String, String, Creator?) -> Unit,
+    onPlaybackMetadata: (PlaybackSource) -> Unit,
     onLiveEnded: () -> Unit,
     commentBridge: PlayerCommentBridge,
     challengeController: CommentChallengeController,
@@ -281,11 +281,11 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     val liveComments by session.liveComments.collectAsState()
     val displayedComments = if (isLive) liveComments.comments else comments
     val displayedCommentError = if (isLive) liveComments.error else commentError
-    val metadataCallback by rememberUpdatedState(onLiveMetadata)
+    val danmakuLayoutCache = remember(videoId) { DanmakuLayoutCache() }
+    val metadataCallback by rememberUpdatedState(onPlaybackMetadata)
     val endedCallback by rememberUpdatedState(onLiveEnded)
     LaunchedEffect(source) {
-        if (isLive && source != null) metadataCallback(source.title.orEmpty(), source.description.orEmpty(),
-            source.providerName.orEmpty(), source.creator)
+        if (source != null) metadataCallback(source)
     }
     LaunchedEffect(isLive, loadState.ended) {
         if (isLive && loadState.ended) endedCallback()
@@ -717,6 +717,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         translateCommentText = translationModel?.let { it::peekCached },
         translationRevisionProvider = { translationRevisionState?.value ?: 0L },
         onRequestCommentTranslationBatch = translationModel?.let { model -> model::updateDanmakuBatch },
+        danmakuLayoutCache = danmakuLayoutCache,
     )
     if (showCommentDialog && sendState.open && challengeRequest == null && !minimized && !inPictureInPicture) {
         PlayerCommentDialog(

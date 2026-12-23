@@ -2,6 +2,8 @@ package io.ericlee.niconeko.data.player
 
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.Creator
+import io.ericlee.niconeko.data.CreatorType
+import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.comments.CommentPostTarget
 import io.ericlee.niconeko.data.comments.parseCommentPostTarget
 
@@ -22,6 +24,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -47,7 +50,38 @@ data class PlaybackSource(
     val providerName: String? = null,
     val isLive: Boolean = false,
     val creator: Creator? = null,
-)
+    val thumbnailUrl: String? = null,
+    val tags: List<String>? = null,
+    val viewCount: Long? = null,
+    val commentCount: Long? = null,
+    val likeCount: Long? = null,
+    val durationSeconds: Int? = null,
+    val publishedAt: String? = null,
+) {
+    // Never include signed HLS playback URLs in string representations.
+    override fun toString() = "PlaybackSource(heights=$heights, isLive=$isLive, title=$title)"
+
+    fun mergeInto(video: Video): Video {
+        val resolvedCreator = creator?.takeIf(Creator::isValid) ?: video.creator
+        val hasCounts = viewCount != null || commentCount != null || likeCount != null
+        return video.copy(
+            title = title?.takeIf(String::isNotBlank) ?: video.title,
+            thumbnailUrl = thumbnailUrl?.takeIf(String::isNotBlank) ?: video.thumbnailUrl,
+            description = description?.takeIf(String::isNotBlank) ?: video.description,
+            tags = tags?.takeIf(List<String>::isNotEmpty) ?: video.tags,
+            viewCount = viewCount ?: video.viewCount,
+            commentCount = commentCount ?: video.commentCount,
+            likeCount = likeCount ?: video.likeCount,
+            durationSeconds = durationSeconds?.takeIf { it > 0 } ?: video.durationSeconds,
+            publishedAt = publishedAt?.takeIf(String::isNotBlank) ?: video.publishedAt,
+            author = providerName?.takeIf(String::isNotBlank)
+                ?: resolvedCreator?.name?.takeIf(String::isNotBlank)
+                ?: video.author,
+            countsKnown = video.countsKnown || hasCounts,
+            creator = resolvedCreator,
+        )
+    }
+}
 
 class PlaybackUnavailable(message: String) : IOException(message)
 
@@ -131,9 +165,24 @@ class GuestPlaybackRepository internal constructor(
             video["height"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
         }.distinct().sortedDescending()
         val commentMetadata = data["comment"] as? JsonObject
-        PlaybackSource(contentUrl, heights,
-            commentMetadata?.get("nvComment") as? JsonObject,
-            parseCommentPostTarget(commentMetadata))
+        val watchMetadata = parseWatchMetadata(data)
+        PlaybackSource(
+            url = contentUrl,
+            heights = heights,
+            comments = commentMetadata?.get("nvComment") as? JsonObject,
+            commentPostTarget = parseCommentPostTarget(commentMetadata),
+            title = watchMetadata.title,
+            description = watchMetadata.description,
+            providerName = watchMetadata.providerName,
+            creator = watchMetadata.creator,
+            thumbnailUrl = watchMetadata.thumbnailUrl,
+            tags = watchMetadata.tags,
+            viewCount = watchMetadata.viewCount,
+            commentCount = watchMetadata.commentCount,
+            likeCount = watchMetadata.likeCount,
+            durationSeconds = watchMetadata.durationSeconds,
+            publishedAt = watchMetadata.publishedAt,
+        )
     }
 
     private fun headers(builder: Request.Builder) = builder
@@ -218,7 +267,84 @@ class GuestPlaybackRepository internal constructor(
     }
 }
 
+private data class WatchVideoMetadata(
+    val title: String? = null,
+    val description: String? = null,
+    val providerName: String? = null,
+    val creator: Creator? = null,
+    val thumbnailUrl: String? = null,
+    val tags: List<String>? = null,
+    val viewCount: Long? = null,
+    val commentCount: Long? = null,
+    val likeCount: Long? = null,
+    val durationSeconds: Int? = null,
+    val publishedAt: String? = null,
+)
+
+private fun parseWatchMetadata(data: JsonObject): WatchVideoMetadata {
+    val video = data["video"] as? JsonObject
+    val count = video?.get("count") as? JsonObject
+    val thumbnail = video?.get("thumbnail") as? JsonObject
+    val thumbnailUrl = listOf("largeUrl", "middleUrl", "player", "url", "ogp", "short")
+        .firstNotNullOfOrNull { key -> thumbnail?.text(key)?.let(::normalizeHttpsUrl) }
+    val tags = ((data["tag"] as? JsonObject)?.get("items") as? JsonArray)
+        ?.mapNotNull { item -> (item as? JsonObject)?.text("name")?.trim()?.takeIf(String::isNotBlank) }
+        ?.distinct()
+        ?.takeIf(List<String>::isNotEmpty)
+    val channel = data["channel"] as? JsonObject
+    val owner = data["owner"] as? JsonObject
+    val creator = when {
+        channel != null -> parseWatchCreator(
+            value = channel,
+            type = CreatorType.Channel,
+            nameKey = "name",
+            icon = (channel["thumbnail"] as? JsonObject)?.text("url") ?: channel.text("iconUrl"),
+        )
+        owner != null -> parseWatchCreator(
+            value = owner,
+            type = CreatorType.User,
+            nameKey = "nickname",
+            icon = owner.text("iconUrl"),
+        )
+        else -> null
+    }
+    val providerName = creator?.name
+        ?: channel?.text("name")?.trim()?.takeIf(String::isNotBlank)
+        ?: owner?.text("nickname")?.trim()?.takeIf(String::isNotBlank)
+    return WatchVideoMetadata(
+        title = video?.text("title")?.trim()?.takeIf(String::isNotBlank),
+        description = video?.text("description")?.takeIf(String::isNotBlank),
+        providerName = providerName,
+        creator = creator,
+        thumbnailUrl = thumbnailUrl,
+        tags = tags,
+        viewCount = count?.long("view"),
+        commentCount = count?.long("comment"),
+        likeCount = count?.long("like"),
+        durationSeconds = video?.int("duration")?.takeIf { it > 0 },
+        publishedAt = video?.text("registeredAt")?.trim()?.takeIf(String::isNotBlank),
+    )
+}
+
+private fun parseWatchCreator(
+    value: JsonObject,
+    type: CreatorType,
+    nameKey: String,
+    icon: String?,
+): Creator? {
+    val rawId = value.text("id")?.trim() ?: return null
+    val id = if (type == CreatorType.Channel) rawId.removePrefix("ch") else rawId
+    val name = value.text(nameKey)?.trim()?.takeIf(String::isNotBlank) ?: return null
+    val image = icon?.let(::normalizeHttpsUrl).orEmpty()
+    return Creator(id, name, image, type).takeIf(Creator::isValid)
+}
+
+private fun normalizeHttpsUrl(raw: String): String? =
+    raw.trim().replaceFirst("http://", "https://").takeIf { it.toHttpUrlOrNull()?.isHttps == true }
+
 private fun JsonObject.text(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
+private fun JsonObject.int(key: String) = (get(key) as? JsonPrimitive)?.intOrNull
+private fun JsonObject.long(key: String) = (get(key) as? JsonPrimitive)?.longOrNull
 
 /** Temporary playback cookies; the imported credential is only attached to secure Niconico hosts. */
 internal class SessionCookies(sessionCookie: String? = null) : CookieJar {

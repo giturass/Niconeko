@@ -262,4 +262,89 @@ class DanmakuLayoutTest {
         tracker.endFrame()
         assertEquals(-450f, xLongEnd, 0.5f)
     }
+
+    @Test fun `vod layout cache skips measurement and reflow when only nicoru metadata changes`() {
+        val cache = DanmakuLayoutCache()
+        val config = DanmakuLayoutConfig(
+            blockedWords = emptySet(),
+            density = 1f,
+            viewportWidth = 1000f,
+            lanes = 6,
+            textSize = 24f,
+        )
+        val initial = listOf(
+            DanmakuComment("c1", "うぽつ", 1_000L, emptyList(), nicoruCount = 3, nicoruId = null),
+            DanmakuComment("c2", "88888888", 1_200L, listOf("big", "red"), nicoruCount = 12, nicoruId = null),
+            DanmakuComment("c3", "草", 2_000L, listOf("ue"), nicoruCount = 0, nicoruId = null),
+        )
+        var measurements = 0
+        val measure: (String) -> Float = { measurements++; it.length * 14f }
+
+        val firstLayout = cache.getOrCompute(config, initial, measureWidth = measure)
+        assertEquals(3, measurements)
+        assertEquals(3, firstLayout.size)
+
+        // Simulate tapping nicoru on one comment (same pattern as NativePlayer.kt:449).
+        val afterFirstNicoru = initial.map { item ->
+            if (item.id == "c2") item.copy(nicoruId = "nicoru-1", nicoruCount = 13) else item
+        }
+        measurements = 0
+        val peeked = cache.peek(config, afterFirstNicoru)
+        assertSame(firstLayout, peeked)
+        val secondLayout = cache.getOrCompute(config, afterFirstNicoru, measureWidth = measure)
+        assertSame(firstLayout, secondLayout)
+        assertEquals(0, measurements)
+
+        // Consecutive nicoru updates on another comment also stay cached with zero measurements.
+        val afterSecondNicoru = afterFirstNicoru.map { item ->
+            if (item.id == "c1") item.copy(nicoruId = "nicoru-2", nicoruCount = 4) else item
+        }
+        assertSame(firstLayout, cache.getOrCompute(config, afterSecondNicoru, measureWidth = measure))
+        assertEquals(0, measurements)
+    }
+
+    @Test fun `vod layout cache recomputes on geometry or content changes while reusing cached widths`() {
+        val cache = DanmakuLayoutCache()
+        val portrait = DanmakuLayoutConfig(
+            blockedWords = emptySet(),
+            density = 1f,
+            viewportWidth = 800f,
+            lanes = 4,
+            textSize = 24f,
+        )
+        val landscape = portrait.copy(viewportWidth = 1600f, lanes = 8)
+        val comments = listOf(
+            DanmakuComment("c1", "first", 1_000L, emptyList()),
+            DanmakuComment("c2", "second", 1_100L, listOf("big")),
+        )
+        val measured = mutableListOf<String>()
+        val measureStyled: (String, Float, Int) -> Float = { text, scale, _ ->
+            measured += text
+            text.length * 12f * scale
+        }
+
+        val portraitLayout = cache.getOrCompute(portrait, comments, { 0f }, measureStyledWidth = measureStyled)
+        assertEquals(listOf("first", "second"), measured)
+
+        // Switching to landscape re-assigns lanes for the wider viewport without re-measuring unchanged text widths.
+        measured.clear()
+        val landscapeLayout = cache.getOrCompute(landscape, comments, { 0f }, measureStyledWidth = measureStyled)
+        assertTrue(measured.isEmpty())
+        assertEquals(2, landscapeLayout.size)
+
+        // Returning to portrait hits the cached geometry directly.
+        assertSame(portraitLayout, cache.peek(portrait, comments))
+
+        // Posting a new comment invalidates layout and only measures the newly added comment text.
+        val withNewComment = comments + DanmakuComment("c3", "third", 1_200L, emptyList())
+        val updatedLayout = cache.getOrCompute(portrait, withNewComment, { 0f }, measureStyledWidth = measureStyled)
+        assertEquals(listOf("third"), measured)
+        assertEquals(3, updatedLayout.size)
+
+        // Changing textSize invalidates the width cache and measures at the new text size.
+        measured.clear()
+        val largerText = portrait.copy(textSize = 32f)
+        cache.getOrCompute(largerText, withNewComment, { 0f }, measureStyledWidth = measureStyled)
+        assertEquals(listOf("first", "second", "third"), measured)
+    }
 }

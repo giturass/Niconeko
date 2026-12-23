@@ -1,5 +1,8 @@
 package io.ericlee.niconeko.data.player
 
+import io.ericlee.niconeko.data.Creator
+import io.ericlee.niconeko.data.CreatorType
+import io.ericlee.niconeko.data.Video
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.coroutines.runBlocking
@@ -239,6 +242,118 @@ class GuestPlaybackRepositoryTest {
             } finally {
                 repository.close()
                 repository.awaitClosed()
+            }
+        }
+    }
+
+    @Test fun resolvesWatchMetadataForDirectOpenAndReplacesShortDescription() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{
+                "meta":{"status":200},"data":{
+                    "client":{"watchTrackId":"watch-track"},
+                    "video":{
+                        "title":"新・豪血寺一族 -煩悩解放 - レッツゴー！陰陽師",
+                        "description":"完整简介 <a href=\"https://www.nicovideo.jp/watch/sm9\">sm9</a> 01:23",
+                        "count":{"view":25000000,"comment":5000000,"mylist":180000,"like":95000},
+                        "duration":319,
+                        "thumbnail":{"url":"http://nicovideo.cdn.nimg.jp/thumbnails/9/9","largeUrl":"http://nicovideo.cdn.nimg.jp/thumbnails/9/9.L"},
+                        "registeredAt":"2007-03-06T00:33:00+09:00"
+                    },
+                    "tag":{"items":[{"name":"音楽"},{"name":"陰陽師"},{"name":"音楽"}]},
+                    "owner":{"id":4,"nickname":"中の人","iconUrl":"http://secure-dcdn.cdn.nimg.jp/nicoaccount/usericon/defaults/blank.jpg"},
+                    "media":{"domand":{"accessRightKey":"guest-key",
+                        "videos":[{"id":"video-h264-720p","height":720,"isAvailable":true}],
+                        "audios":[{"id":"audio-aac-128kbps","isAvailable":true}]}}
+                }
+            }"""))
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{
+                "meta":{"status":201},"data":{"contentUrl":"https://delivery.domand.nicovideo.jp/secret-token/master.m3u8"}
+            }"""))
+            GuestPlaybackRepository(server.url("/"), server.url("/")).use { repository ->
+                val source = repository.resolve("sm9")
+                assertFalse(source.toString().contains("secret-token"))
+                assertEquals("新・豪血寺一族 -煩悩解放 - レッツゴー！陰陽師", source.title)
+                assertEquals("完整简介 <a href=\"https://www.nicovideo.jp/watch/sm9\">sm9</a> 01:23", source.description)
+                assertEquals("https://nicovideo.cdn.nimg.jp/thumbnails/9/9.L", source.thumbnailUrl)
+                assertEquals(listOf("音楽", "陰陽師"), source.tags)
+                assertEquals(25_000_000L, source.viewCount)
+                assertEquals(5_000_000L, source.commentCount)
+                assertEquals(95_000L, source.likeCount)
+                assertEquals(319, source.durationSeconds)
+                assertEquals("2007-03-06T00:33:00+09:00", source.publishedAt)
+                assertEquals("中の人", source.providerName)
+                assertEquals(
+                    Creator("4", "中の人", "https://secure-dcdn.cdn.nimg.jp/nicoaccount/usericon/defaults/blank.jpg", CreatorType.User),
+                    source.creator,
+                )
+
+                val directPlaceholder = Video("sm9", "sm9", "", countsKnown = false)
+                val backfilled = source.mergeInto(directPlaceholder)
+                assertEquals("新・豪血寺一族 -煩悩解放 - レッツゴー！陰陽師", backfilled.title)
+                assertEquals("https://nicovideo.cdn.nimg.jp/thumbnails/9/9.L", backfilled.thumbnailUrl)
+                assertEquals(source.description, backfilled.description)
+                assertEquals(listOf("音楽", "陰陽師"), backfilled.tags)
+                assertTrue(backfilled.countsKnown)
+                assertEquals(25_000_000L, backfilled.viewCount)
+                assertEquals(5_000_000L, backfilled.commentCount)
+                assertEquals(95_000L, backfilled.likeCount)
+                assertEquals(319, backfilled.durationSeconds)
+                assertEquals("2007-03-06T00:33:00+09:00", backfilled.publishedAt)
+                assertEquals("中の人", backfilled.author)
+                assertEquals(source.creator, backfilled.creator)
+
+                val fromSearch = Video(
+                    id = "sm9",
+                    title = "搜索标题",
+                    thumbnailUrl = "https://example.com/search.jpg",
+                    description = "被截断的短简介...",
+                    tags = listOf("旧标签"),
+                )
+                val upgraded = source.mergeInto(fromSearch)
+                assertEquals(source.description, upgraded.description)
+                assertEquals(listOf("音楽", "陰陽師"), upgraded.tags)
+            }
+        }
+    }
+
+    @Test fun resolvesChannelCreatorAndPreservesExistingFieldsWhenWatchMetadataPartial() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{
+                "meta":{"status":200},"data":{
+                    "client":{"watchTrackId":"ch-track"},
+                    "video":{"title":"公式频道视频"},
+                    "channel":{"id":"ch2648319","name":"公式频道","thumbnail":{"url":"https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/128x128/ch2648319.jpg"}},
+                    "media":{"domand":{"accessRightKey":"guest-key",
+                        "videos":[{"id":"video-h264-720p","height":720,"isAvailable":true}],
+                        "audios":[{"id":"audio-aac-128kbps","isAvailable":true}]}}
+                }
+            }"""))
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{
+                "meta":{"status":201},"data":{"contentUrl":"https://delivery.domand.nicovideo.jp/test/master.m3u8"}
+            }"""))
+            GuestPlaybackRepository(server.url("/"), server.url("/")).use { repository ->
+                val source = repository.resolve("so40000000")
+                assertEquals(
+                    Creator("2648319", "公式频道", "https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/128x128/ch2648319.jpg", CreatorType.Channel),
+                    source.creator,
+                )
+                val existing = Video(
+                    id = "so40000000",
+                    title = "旧标题",
+                    thumbnailUrl = "https://example.com/thumb.jpg",
+                    description = "保留的简介",
+                    tags = listOf("アニメ"),
+                    viewCount = 123,
+                    countsKnown = true,
+                )
+                val merged = source.mergeInto(existing)
+                assertEquals("公式频道视频", merged.title)
+                assertEquals("https://example.com/thumb.jpg", merged.thumbnailUrl)
+                assertEquals("保留的简介", merged.description)
+                assertEquals(listOf("アニメ"), merged.tags)
+                assertEquals(123L, merged.viewCount)
+                assertTrue(merged.countsKnown)
+                assertEquals("公式频道", merged.author)
             }
         }
     }

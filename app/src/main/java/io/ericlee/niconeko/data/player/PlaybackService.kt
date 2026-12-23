@@ -100,7 +100,10 @@ class PlaybackService : MediaSessionService() {
             // Start while the UI is bound; MediaSessionService promotes itself when playback begins.
             startService(Intent(this, PlaybackService::class.java))
             val next = PlaybackSession(this, video, cookie, title, reloadToken, continuePlaying,
-                onAuthorizationStarted = { authorizing = true }) {
+                onAuthorizationStarted = { authorizing = true },
+                onVideoUpdated = { updated ->
+                    if (playback?.videoId == updated.id) mutableCurrentVideo.value = updated
+                }) {
                 authorizing = false
                 if (!it) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -212,14 +215,16 @@ internal data class PlaybackSleepTimer(val minutes: Int = 0, val deadline: Long 
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PlaybackSession(
     context: Context,
-    private val video: Video,
+    video: Video,
     private val cookie: String?,
     title: String,
     val reloadToken: Int,
     initialPlayWhenReady: Boolean = true,
     private val onAuthorizationStarted: () -> Unit = {},
+    private val onVideoUpdated: (Video) -> Unit = {},
     private val onAuthorizationFinished: (Boolean) -> Unit = {},
 ) {
+    private var currentVideo = video
     val videoId = video.id
     val isLive = video.isLive
     private var liveRepository = if (isLive) LivePlaybackRepository(sessionCookie = cookie) else null
@@ -355,6 +360,7 @@ internal class PlaybackSession(
             try {
                 val source = repository.resolve(videoId)
                 ensureActive()
+                applyResolvedMetadata(source)
                 mutableLoadState.value = PlaybackLoadState(source)
                 val resumePositionMs = withContext(Dispatchers.IO) { positionStore.get(videoId) }
                 val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(repository.client))
@@ -401,6 +407,7 @@ internal class PlaybackSession(
                 }
                 repository = nextRepository
                 previousRepository.close()
+                applyResolvedMetadata(source)
                 mutableLoadState.value = PlaybackLoadState(source = source, error = null, reconnecting = false)
                 val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(nextRepository.client))
                     .setAllowChunklessPreparation(true)
@@ -469,13 +476,25 @@ internal class PlaybackSession(
         }
     }
 
+    private fun applyResolvedMetadata(source: PlaybackSource) {
+        val updated = source.mergeInto(currentVideo)
+        if (updated != currentVideo) {
+            currentVideo = updated
+            onVideoUpdated(updated)
+        }
+    }
+
     private fun mediaItem(source: PlaybackSource): MediaItem {
-        val artworkUri = video.thumbnailUrl.trim()
+        val resolvedVideo = source.mergeInto(currentVideo)
+        val artworkUri = resolvedVideo.thumbnailUrl.trim()
             .takeIf { it.isNotEmpty() && it.toHttpUrlOrNull()?.isHttps == true }
             ?.let(Uri::parse)
-        val artist = (source.providerName ?: video.author).trim().takeIf(String::isNotEmpty)
+        val artist = (source.providerName ?: resolvedVideo.author).trim().takeIf(String::isNotEmpty)
+        val mediaTitle = currentTitle.takeIf { it.isNotBlank() && it != videoId }
+            ?: source.title?.takeIf(String::isNotBlank)
+            ?: currentTitle
         val metadata = MediaMetadata.Builder()
-            .setTitle(source.title ?: currentTitle)
+            .setTitle(mediaTitle)
             .apply {
                 if (artist != null) setArtist(artist)
                 if (artworkUri != null) setArtworkUri(artworkUri)
@@ -491,6 +510,7 @@ internal class PlaybackSession(
 
     private fun installLiveSource(live: LivePlaybackRepository, source: LivePlaybackSource) {
         val playbackSource = source.asPlaybackSource()
+        applyResolvedMetadata(playbackSource)
         mutableLoadState.value = mutableLoadState.value.copy(source = playbackSource, error = null)
         if (source.url == installedLiveUrl) return
         installedLiveUrl = source.url
@@ -617,8 +637,17 @@ private class LivePlaybackAdapter(private val repository: LivePlaybackRepository
     override fun close() = repository.close()
 }
 
-internal fun LivePlaybackSource.asPlaybackSource() = PlaybackSource(url, heights, comments = null, title = title,
-    description = description, providerName = providerName, isLive = true, creator = creator)
+internal fun LivePlaybackSource.asPlaybackSource() = PlaybackSource(
+    url = url,
+    heights = heights,
+    comments = null,
+    title = title,
+    description = description,
+    providerName = providerName,
+    isLive = true,
+    creator = creator,
+    thumbnailUrl = thumbnailUrl.takeIf(String::isNotBlank),
+)
 
 internal fun isTransientLiveDecoderError(errorCode: Int): Boolean =
     errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
