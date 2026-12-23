@@ -69,7 +69,7 @@ class PlaybackResumePolicyTest {
             resolveTogglePlaybackAction(isEnded = true, playWhenReady = false, isLive = false),
         )
         assertEquals(
-            TogglePlaybackAction.RestartLive,
+            TogglePlaybackAction.RetryLive,
             resolveTogglePlaybackAction(isEnded = true, playWhenReady = true, isLive = true),
         )
         assertEquals(

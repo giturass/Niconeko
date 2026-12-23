@@ -37,8 +37,8 @@ class VodPlaybackRecoveryTest {
             seekedPositionMs = null,
             latestPlayWhenReady = false,
         )
-        assertEquals(12_000L, paused.positionMs)
-        assertFalse(paused.playWhenReady)
+        assertEquals(12_000L, paused.resumePositionMs)
+        assertFalse(paused.shouldPlay)
 
         val seeked = resolveVodRecoveryResumeState(
             capturedPositionMs = 12_000L,
@@ -47,8 +47,8 @@ class VodPlaybackRecoveryTest {
             seekedPositionMs = 45_000L,
             latestPlayWhenReady = true,
         )
-        assertEquals(45_000L, seeked.positionMs)
-        assertTrue(seeked.playWhenReady)
+        assertEquals(45_000L, seeked.resumePositionMs)
+        assertTrue(seeked.shouldPlay)
 
         val fallback = resolveVodRecoveryResumeState(
             capturedPositionMs = 0L,
@@ -57,7 +57,7 @@ class VodPlaybackRecoveryTest {
             seekedPositionMs = null,
             latestPlayWhenReady = true,
         )
-        assertEquals(33_000L, fallback.positionMs)
-        assertTrue(fallback.playWhenReady)
+        assertEquals(33_000L, fallback.resumePositionMs)
+        assertTrue(fallback.shouldPlay)
     }
 }

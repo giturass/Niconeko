@@ -267,9 +267,11 @@ class VideoActionRepository(
         cachedLists?.takeIf { isFresh(it.fetchedAtMs) }?.value
     }
 
-    private fun cacheLists(accountKey: String, lists: List<FavoriteList>) = synchronized(cacheLock) {
-        if (cachedAccountKey != accountKey) return
-        cachedLists = TimedValue(lists, nowMs())
+    private fun cacheLists(accountKey: String, lists: List<FavoriteList>) {
+        synchronized(cacheLock) {
+            if (cachedAccountKey != accountKey) return
+            cachedLists = TimedValue(lists, nowMs())
+        }
     }
 
     private fun invalidateLists(accountKey: String) = synchronized(cacheLock) {
@@ -281,9 +283,11 @@ class VideoActionRepository(
         cachedCollections[path]?.takeIf { isFresh(it.fetchedAtMs) }?.value
     }
 
-    private fun cacheCollection(accountKey: String, path: String, watchIds: Set<String>) = synchronized(cacheLock) {
-        if (cachedAccountKey != accountKey || watchIds.size > MAX_CACHED_COLLECTION_IDS) return
-        cachedCollections[path] = TimedValue(watchIds.toSet(), nowMs())
+    private fun cacheCollection(accountKey: String, path: String, watchIds: Set<String>) {
+        synchronized(cacheLock) {
+            if (cachedAccountKey != accountKey || watchIds.size > MAX_CACHED_COLLECTION_IDS) return
+            cachedCollections[path] = TimedValue(watchIds.toSet(), nowMs())
+        }
     }
 
     private fun invalidateCollection(accountKey: String, path: String) = synchronized(cacheLock) {
@@ -295,9 +299,11 @@ class VideoActionRepository(
         cachedLikes[videoId]?.takeIf { isFresh(it.fetchedAtMs) }?.value
     }
 
-    private fun cacheLike(accountKey: String, videoId: String, liked: Boolean) = synchronized(cacheLock) {
-        if (cachedAccountKey != accountKey) return
-        cachedLikes[videoId] = TimedValue(liked, nowMs())
+    private fun cacheLike(accountKey: String, videoId: String, liked: Boolean) {
+        synchronized(cacheLock) {
+            if (cachedAccountKey != accountKey) return
+            cachedLikes[videoId] = TimedValue(liked, nowMs())
+        }
     }
 
     private fun invalidateLike(accountKey: String, videoId: String) = synchronized(cacheLock) {
