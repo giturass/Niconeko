@@ -1,6 +1,7 @@
 package io.ericlee.niconeko.data.player
 
 import android.content.SharedPreferences
+import java.util.concurrent.Executors
 import androidx.core.content.edit
 import io.ericlee.niconeko.data.videoIdPattern
 import kotlinx.serialization.Serializable
@@ -25,28 +26,34 @@ internal class PlaybackPositionStore(
     private val preferences: SharedPreferences,
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
     private val now: () -> Long = System::currentTimeMillis,
+    private val writeInBackground: ((() -> Unit) -> Unit) = { it() },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
     private val entries = LinkedHashMap<String, SavedPlaybackPosition>(32, 0.75f, true)
     private var loaded = false
+    private var pendingWrite: List<SavedPlaybackPosition>? = null
+    private var writeQueued = false
 
     fun get(videoId: String): Long = synchronized(lock) {
         ensureLoaded()
         entries[videoId]?.positionMs?.coerceAtLeast(0L) ?: 0L
     }
 
-    fun put(videoId: String, positionMs: Long) = synchronized(lock) {
-        if (!videoIdPattern.matches(videoId)) return
-        ensureLoaded()
-        val normalized = positionMs.coerceAtLeast(0L)
-        if (normalized == 0L) {
-            if (entries.remove(videoId) != null) persistLocked()
-            return
+    fun put(videoId: String, positionMs: Long) {
+        synchronized(lock) {
+            if (!videoIdPattern.matches(videoId)) return@synchronized
+            ensureLoaded()
+            val normalized = positionMs.coerceAtLeast(0L)
+            if (normalized == 0L) {
+                if (entries.remove(videoId) != null) persistLocked()
+                return@synchronized
+            }
+            if (entries[videoId]?.positionMs == normalized) return@synchronized
+            entries[videoId] = SavedPlaybackPosition(videoId, normalized, now())
+            evictLocked()
+            persistLocked()
         }
-        entries[videoId] = SavedPlaybackPosition(videoId, normalized, now())
-        evictLocked()
-        persistLocked()
     }
 
     fun size(): Int = synchronized(lock) {
@@ -95,12 +102,40 @@ internal class PlaybackPositionStore(
     }
 
     private fun persistLocked() {
-        preferences.edit { putString(KEY_ENTRIES, encodeLocked()) }
+        pendingWrite = entries.values.toList()
+        if (writeQueued) return
+        writeQueued = true
+        writeInBackground {
+            while (true) {
+                val snapshot = synchronized(lock) {
+                    val latest = pendingWrite
+                    pendingWrite = null
+                    if (latest == null) writeQueued = false
+                    latest
+                } ?: break
+                val encoded = json.encodeToString(snapshot)
+                synchronized(lock) {
+                    if (pendingWrite == null) runCatching { preferences.edit { putString(KEY_ENTRIES, encoded) } }
+                }
+            }
+        }
     }
 
     private fun encodeLocked(): String = json.encodeToString(entries.values.toList())
 
     companion object {
+        private val writer = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "playback-position-writer").apply { isDaemon = true }
+        }
+        private var sharedInstance: PlaybackPositionStore? = null
+
+        @Synchronized
+        fun shared(preferences: SharedPreferences): PlaybackPositionStore {
+            sharedInstance?.takeIf { it.preferences === preferences }?.let { return it }
+            return PlaybackPositionStore(preferences, writeInBackground = { writer.execute(it) })
+                .also { sharedInstance = it }
+        }
+
         internal const val KEY_ENTRIES = "playback_positions_v2"
         internal const val DEFAULT_MAX_ENTRIES = 300
     }

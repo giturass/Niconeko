@@ -232,7 +232,7 @@ class SocialRelationsController(
             try {
                 val confirmed = followSource.setFollowing(item.creator, desired)
                 if (accGen != accountGeneration) return@launch
-                applyFollowChange(item, confirmed)
+                onFollowChanged(item.creator, confirmed)
                 onFollowUpdated(item.creator, confirmed)
                 onChanged()
             } catch (cancelled: CancellationException) {
@@ -255,6 +255,19 @@ class SocialRelationsController(
         }
     }
 
+    fun onFollowChanged(creator: Creator, following: Boolean) {
+        if (!authenticated) return
+        val affected = if (creator.type == CreatorType.Channel) listOf(SocialTab.Channels)
+            else listOf(SocialTab.Following, SocialTab.Followers)
+        affected.forEach { tab ->
+            cancelTab(tab)
+            updateTab(tab) { it.copy(loading = false, loadingMore = false) }
+        }
+        applyFollowChange(SocialRelationItem(creator, following), following)
+        val current = mutableState.value.activeTab
+        if (active && current in affected && !mutableState.value.tabState(current).loaded) refresh(current)
+    }
+
     private fun applyFollowChange(item: SocialRelationItem, following: Boolean) {
         val key = item.creator.key
         when (item.creator.type) {
@@ -262,7 +275,7 @@ class SocialRelationsController(
                 if (!following) {
                     updateTab(SocialTab.Following) { tab ->
                         val removed = tab.items.any { it.creator.key == key }
-                        if (!removed) tab
+                        if (!removed) tab.copy(loaded = false)
                         else tab.copy(
                             items = tab.items.filterNot { it.creator.key == key },
                             totalCount = tab.totalCount?.let { (it - 1L).coerceAtLeast(0L) },
@@ -288,13 +301,15 @@ class SocialRelationsController(
                 }
             }
             CreatorType.Channel -> {
-                if (!following) {
-                    updateTab(SocialTab.Channels) { tab ->
-                        val removed = tab.items.any { it.creator.key == key }
-                        if (!removed) tab
+                updateTab(SocialTab.Channels) { tab ->
+                    if (following) tab.copy(loaded = false)
+                    else {
+                        val removed = tab.items.count { it.creator.key == key }
+                        if (removed == 0) tab.copy(loaded = false)
                         else tab.copy(
                             items = tab.items.filterNot { it.creator.key == key },
-                            totalCount = tab.totalCount?.let { (it - 1L).coerceAtLeast(0L) },
+                            totalCount = tab.totalCount?.let { (it - removed).coerceAtLeast(0L) },
+                            nextCursor = tab.nextCursor?.toIntOrNull()?.let { (it - removed).coerceAtLeast(0).toString() },
                         )
                     }
                 }

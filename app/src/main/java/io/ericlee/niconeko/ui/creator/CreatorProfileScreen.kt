@@ -15,6 +15,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.text.HtmlCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.Creator
@@ -52,8 +55,19 @@ fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationMod
     val savedIds = remember(favorites) { favorites.map { it.id }.toSet() }
     val queuedIds = remember(watchLater) { watchLater.map { it.id }.toSet() }
     BackHandler(onBack = onBack)
-    LaunchedEffect(controller) { controller.refresh() }
-    DisposableEffect(controller) { onDispose { controller.cancel() } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(controller, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> controller.resume()
+                Lifecycle.Event.ON_STOP -> controller.pause()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) controller.resume()
+        onDispose { lifecycle.removeObserver(observer); controller.cancel() }
+    }
     val loadMoreEnabled = state.hasMore && !state.loading && !state.loadingMore && state.error == null
     LaunchedEffect(grid, loadMoreEnabled) {
         if (loadMoreEnabled) snapshotFlow {
@@ -112,9 +126,9 @@ fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationMod
                             color = if (relation.supported) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
                         state.profileError?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = controller::retryProfile) { Text("重试个人资料") }
+                            TextButton(onClick = controller::retryProfile) { Text("重试资料") }
                         }
-                        if (!state.unsupported) Text("投稿", style = MaterialTheme.typography.titleMedium,
+                        Text("投稿", style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -124,12 +138,11 @@ fun CreatorProfileScreen(creator: Creator, settings: AppSettings, translationMod
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     when {
-                        state.unsupported -> EmptyPanel(NicoSymbol.Tv, "频道投稿页暂未接入", "可返回视频继续观看。")
                         state.loading -> Spacer(Modifier.height(48.dp))
                         state.error != null -> EmptyPanel(NicoSymbol.Tv, "投稿暂时无法加载", state.error.orEmpty()) {
                             Button(onClick = if (state.videos.isEmpty()) controller::refresh else controller::loadMore) { Text("重试") }
                         }
-                        state.videos.isEmpty() && !state.hasMore -> EmptyPanel(NicoSymbol.Tv, "暂无公开投稿", "下拉刷新，稍后再来看看。")
+                        state.videos.isEmpty() && !state.hasMore -> EmptyPanel(NicoSymbol.Tv, "暂无公开投稿")
                         state.hasMore -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             TextButton(onClick = controller::loadMore, enabled = !state.loadingMore) {
                                 Text(if (state.loadingMore) "加载中…" else "加载更多")

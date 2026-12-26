@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.account
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
@@ -92,7 +94,7 @@ class SocialRelationsRepository(
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val page = response.use { res ->
-                            val body = res.body?.string().orEmpty()
+                            val body = res.body?.readBoundedString().orEmpty()
                             when (tab) {
                                 SocialTab.Following -> parseUserRelationPage(res.code, body, followingList = true)
                                 SocialTab.Followers -> parseUserRelationPage(res.code, body, followingList = false)

@@ -128,11 +128,11 @@ internal fun PlayerSurface(
     val originalBrightness = remember(window) { window?.attributes?.screenBrightness }
     fun togglePlayback() {
         if (player.isReleased) return
-        if (player.playWhenReady) player.pause()
-        else if (isLive && player.playbackState == Player.STATE_ENDED) onRetry()
-        else {
-            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-            player.play()
+        when (playbackToggleAction(player.playbackState == Player.STATE_ENDED, player.playWhenReady, isLive)) {
+            PlaybackToggleAction.Pause -> player.pause()
+            PlaybackToggleAction.Play -> player.play()
+            PlaybackToggleAction.Retry -> onRetry()
+            PlaybackToggleAction.Restart -> { player.seekTo(0); player.play() }
         }
     }
     LaunchedEffect(window, minimized) {

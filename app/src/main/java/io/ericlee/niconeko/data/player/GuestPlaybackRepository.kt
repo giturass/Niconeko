@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.player
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.comments.CommentPostTarget
@@ -56,6 +58,7 @@ class GuestPlaybackRepository internal constructor(
     private val watchBase: HttpUrl = "https://www.nicovideo.jp/".toHttpUrl(),
     private val accessBase: HttpUrl = "https://nvapi.nicovideo.jp/".toHttpUrl(),
     sessionCookie: String? = null,
+    private val onMetadata: (VideoDetails) -> Unit = {},
 ) : PlaybackRepository {
     private val authenticated = !sessionCookie.isNullOrBlank()
     private val cookies = SessionCookies(sessionCookie)
@@ -101,9 +104,10 @@ class GuestPlaybackRepository internal constructor(
         // This endpoint negotiates its representation before returning JSON. Restricting Accept
         // to application/json causes an Apache 406 response even for public guest videos.
         val response = requestJson(headers(Request.Builder().url(watch))
-            .header("Accept", "*/*").build(), stage = "获取视频信息")
+            .header("Accept", "*/*").build(), stage = "获取视频信息", metadataId = id)
         checkStatus(response, authenticated)
         val data = response["data"] as? JsonObject ?: throw PlaybackUnavailable("没有找到视频")
+        val details = parseVideoDetails(data, id)
         val media = (data["media"] as? JsonObject)?.get("domand") as? JsonObject
             ?: throw PlaybackUnavailable(if (authenticated) "当前账号没有可用的播放源，请检查会员、购买或视频访问权限"
                 else "此视频不支持访客播放，可能需要登录或购买")
@@ -111,7 +115,7 @@ class GuestPlaybackRepository internal constructor(
         if (outputs.isEmpty()) throw PlaybackUnavailable("此视频暂无可用画质，请检查当前账号权限或稍后重试")
         val key = media.text("accessRightKey") ?: throw PlaybackUnavailable("播放授权已失效，请重试")
         val actionTrackId = (data["client"] as? JsonObject)?.text("watchTrackId") ?: track
-        val url = accessBase.newBuilder().addPathSegments("v1/watch/$id/access-rights/hls")
+        val url = accessBase.newBuilder().addPathSegments("v1/watch/${details?.canonicalId ?: id}/access-rights/hls")
             .addQueryParameter("actionTrackId", actionTrackId).build()
         val body = JsonObject(mapOf("outputs" to outputs)).toString()
             .toRequestBody("application/json".toMediaType())
@@ -133,7 +137,8 @@ class GuestPlaybackRepository internal constructor(
         val commentMetadata = data["comment"] as? JsonObject
         PlaybackSource(contentUrl, heights,
             commentMetadata?.get("nvComment") as? JsonObject,
-            parseCommentPostTarget(commentMetadata))
+            parseCommentPostTarget(commentMetadata), title = details?.title,
+            description = details?.description, creator = details?.creator)
     }
 
     private fun headers(builder: Request.Builder) = builder
@@ -143,7 +148,7 @@ class GuestPlaybackRepository internal constructor(
         .header("Referer", "https://www.nicovideo.jp/")
         .header("User-Agent", USER_AGENT)
 
-    private suspend fun requestJson(request: Request, stage: String): JsonObject = suspendCancellableCoroutine { continuation ->
+    private suspend fun requestJson(request: Request, stage: String, metadataId: String? = null): JsonObject = suspendCancellableCoroutine { continuation ->
         lifetime.whileOpen {
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
@@ -154,12 +159,15 @@ class GuestPlaybackRepository internal constructor(
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
                         try {
-                            val text = it.body?.string() ?: throw PlaybackUnavailable("播放服务返回了空响应")
+                            val text = it.body?.readBoundedString() ?: throw PlaybackUnavailable("播放服务返回了空响应")
                             val result = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
                             if (result == null) throw PlaybackUnavailable(
                                 if (it.code == 406) "$stage 失败：服务器不接受当前请求（HTTP 406）"
                                 else "$stage 失败：服务返回了无法识别的响应（HTTP ${it.code}）",
                             )
+                            if (metadataId != null && continuation.isActive) {
+                                parseVideoDetails(result["data"] as? JsonObject, metadataId)?.let(onMetadata)
+                            }
                             if (!it.isSuccessful) {
                                 checkStatus(result, authenticated)
                                 throw PlaybackUnavailable("播放请求失败（${it.code}）")

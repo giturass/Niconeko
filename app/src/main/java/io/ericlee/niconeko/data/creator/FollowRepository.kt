@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.creator
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
@@ -109,7 +111,7 @@ class FollowRepository(
                 try {
                     val result = response.use {
                         if (!it.isSuccessful) throw serviceError(it.code, type)
-                        val body = it.body?.string() ?: invalidResponse()
+                        val body = it.body?.readBoundedString() ?: invalidResponse()
                         val root = try { Json.parseToJsonElement(body) as? JsonObject ?: invalidResponse() }
                         catch (_: kotlinx.serialization.SerializationException) { invalidResponse() }
                         val meta = root["meta"] as? JsonObject ?: invalidResponse()

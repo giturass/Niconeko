@@ -4,6 +4,10 @@ import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
 import io.ericlee.niconeko.data.creator.FollowException
 import io.ericlee.niconeko.data.creator.FollowSource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -102,4 +106,78 @@ class SocialRelationsControllerTest {
         assertTrue(controller.state.value.requiresLogin)
         assertTrue(controller.state.value.tabState(SocialTab.Following).items.isEmpty())
     }
+    @Test fun `unfollow invalidates a late refresh before it can restore the removed user`() = runTest {
+        val late = CompletableDeferred<SocialRelationPage>()
+        var reads = 0
+        val source = object : SocialRelationsSource {
+            override suspend fun load(tab: SocialTab, cursor: String?, pageSize: Int): SocialRelationPage {
+                reads++
+                return if (reads == 1) SocialRelationPage(listOf(user1, user2), false, totalCount = 2)
+                else withContext(NonCancellable) { late.await() }
+            }
+        }
+        val controller = SocialRelationsController(backgroundScope, source, acceptingFollow())
+        controller.accountChanged(1, true); controller.activate(true, SocialTab.Following); runCurrent()
+        controller.refresh(); runCurrent()
+        controller.unfollow(user1); runCurrent()
+        late.complete(SocialRelationPage(listOf(user1, user2), false, totalCount = 2)); runCurrent()
+        assertEquals(listOf(user2), controller.state.value.tabState(SocialTab.Following).items)
+        assertEquals(1L, controller.state.value.tabState(SocialTab.Following).totalCount)
+        assertFalse(controller.state.value.tabState(SocialTab.Following).loading)
+        controller.cancelFetches()
+    }
+
+    @Test fun `channel deletion moves the next offset so the first remaining item is not skipped`() = runTest {
+        val initial = (1..61).map { SocialRelationItem(Creator("${1000 + it}", "频道 $it", type = CreatorType.Channel), true) }
+        val live = initial.toMutableList()
+        val cursors = mutableListOf<String?>()
+        val source = object : SocialRelationsSource {
+            override suspend fun load(tab: SocialTab, cursor: String?, pageSize: Int): SocialRelationPage {
+                cursors += cursor
+                val offset = cursor?.toInt() ?: 0
+                val items = live.drop(offset).take(pageSize)
+                val next = offset + items.size
+                return SocialRelationPage(items, next < live.size, next.toString().takeIf { next < live.size }, live.size.toLong())
+            }
+        }
+        val follow = object : FollowSource {
+            override suspend fun status(creator: Creator) = true
+            override suspend fun setFollowing(creator: Creator, following: Boolean): Boolean {
+                live.removeAll { it.creator.key == creator.key }
+                return following
+            }
+        }
+        val controller = SocialRelationsController(this, source, follow)
+        controller.accountChanged(1, true); controller.activate(true, SocialTab.Channels); advanceUntilIdle()
+        controller.unfollow(initial[4]); advanceUntilIdle()
+        controller.loadMore(); advanceUntilIdle()
+        val tab = controller.state.value.tabState(SocialTab.Channels)
+        assertEquals(listOf(null, "49"), cursors)
+        assertEquals(live, tab.items)
+        assertTrue(initial[50] in tab.items)
+        assertFalse(tab.hasMore)
+    }
+
+    @Test fun `profile follow change is visible when returning to an already loaded list`() = runTest {
+        var reads = 0
+        val source = object : SocialRelationsSource {
+            override suspend fun load(tab: SocialTab, cursor: String?, pageSize: Int): SocialRelationPage {
+                reads++
+                return SocialRelationPage(listOf(user1, user2), false, totalCount = 2)
+            }
+        }
+        val controller = SocialRelationsController(this, source, acceptingFollow())
+        controller.accountChanged(1, true); controller.activate(true, SocialTab.Following); advanceUntilIdle()
+        controller.activate(false)
+        controller.onFollowChanged(user1.creator, false)
+        controller.activate(true, SocialTab.Following); advanceUntilIdle()
+        assertEquals(listOf(user2), controller.state.value.tabState(SocialTab.Following).items)
+        assertEquals(1, reads)
+    }
+
+    private fun acceptingFollow() = object : FollowSource {
+        override suspend fun status(creator: Creator) = true
+        override suspend fun setFollowing(creator: Creator, following: Boolean) = following
+    }
+
 }

@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.community
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.NetworkClient
 import io.ericlee.niconeko.data.Video
@@ -129,7 +131,7 @@ class CommunityRepository(
                 try {
                     response.use {
                         if (!it.isSuccessful) throw serviceError(it.code)
-                        val body = it.body?.string() ?: invalidResponse()
+                        val body = it.body?.readBoundedString() ?: invalidResponse()
                         if (continuation.isActive) continuation.resume(body)
                     }
                 } catch (error: IOException) {

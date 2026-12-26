@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.account
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.NetworkClient
 import java.io.IOException
@@ -56,7 +58,7 @@ class AccountSocialService(
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
                         try {
-                            val counts = parseAccountSocialCounts(userId, it.code, it.body?.string().orEmpty())
+                            val counts = parseAccountSocialCounts(userId, it.code, it.body?.readBoundedString().orEmpty())
                             if (continuation.isActive) continuation.resume(counts)
                         } catch (error: Exception) {
                             if (continuation.isActive) continuation.resumeWithException(error)

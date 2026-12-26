@@ -16,5 +16,5 @@
 - HLS 主列表、子列表、分片、密钥请求必须共享同一临时 CookieJar。不要日志记录签名 URL、授权 key、Cookie 或密钥。
 - 在页面切换或请求取消时释放资源；旧搜索响应不得覆盖新搜索结果。
 - 生产界面不回退到伪造视频、播放量或弹幕。使用明确的加载、空结果与错误状态。
-- 构建：`./gradlew testDebugUnitTest lintDebug assembleDebug`。修改协议、分页、持久化时覆盖对应的有效边界用例。
+- 构建：`./gradlew testDebugUnitTest lintDebug assembleDebug`。Termux 中保持单 agent、单 worker，串行检查，命令输出写入日志；Gradle 使用 `-Xmx512m -XX:MaxMetaspaceSize=320m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC`，Kotlin 编译使用 in-process，Lint 使用 `android.experimental.runLintInProcess=true`。修改协议、分页、持久化时覆盖对应的有效边界用例。
 - 文档记录实际验证结果，区分接口成功、编译通过、单测通过和真机播放。没有对比测量前不能保证比官方更快或更省电。

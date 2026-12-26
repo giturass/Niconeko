@@ -1,11 +1,8 @@
 package io.ericlee.niconeko.ui.translation
 
 import android.app.Application
-import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.ericlee.niconeko.data.preferences.AppPreferences
-import io.ericlee.niconeko.data.translation.TranslationApiConfig
 import io.ericlee.niconeko.data.translation.TranslationCoordinator
 import io.ericlee.niconeko.data.translation.TranslationException
 import io.ericlee.niconeko.data.translation.TranslationRepository
@@ -20,9 +17,6 @@ import kotlinx.coroutines.flow.StateFlow
 class TranslationViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = TranslationRepository(
         cacheDirectory = File(application.cacheDir, "translations"),
-        initialApiConfig = AppPreferences.readTranslationApiConfig(
-            application.getSharedPreferences("niconeko", Context.MODE_PRIVATE),
-        ),
     )
     private val coordinator = TranslationCoordinator(
         scope = viewModelScope,
@@ -30,7 +24,6 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         translateBatch = repository::translateBatch,
         peekMemory = repository::peekCached,
         clearBackingCache = repository::clearCache,
-        isCustomEndpoint = repository::isCustomEndpoint,
     )
     val clearingCache: StateFlow<Boolean> = coordinator.clearingCache
     val revision: StateFlow<Long> = coordinator.revision
@@ -61,8 +54,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             throw TranslationException("翻译请求超时，请重试。")
         } catch (_: Exception) {
             throw TranslationException(
-                if (repository.isCustomEndpoint()) "无法连接自定义翻译服务，请检查网络或设置。"
-                else "无法连接 Bilibili 翻译服务，请稍后重试。",
+                "无法连接 Bilibili 翻译服务，请稍后重试。",
             )
         }
     }
@@ -70,23 +62,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     /** Used when opening details or disabling automatic translation; successful cache is retained. */
     fun cancelPending() = coordinator.cancelPending()
 
-    fun updateApiConfig(config: TranslationApiConfig) {
-        if (repository.updateApiConfig(config)) {
-            coordinator.onConfigChanged()
-        }
-    }
-
-    suspend fun testApiConnection(config: TranslationApiConfig): Result<String> = try {
-        Result.success(repository.testConnection(config))
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: TranslationException) {
-        Result.failure(error)
-    } catch (_: SocketTimeoutException) {
-        Result.failure(TranslationException("连接测试超时，请检查网络或接口地址。"))
-    } catch (_: Exception) {
-        Result.failure(TranslationException("无法连接到目标翻译服务，请检查地址与网络。"))
-    }
+    fun setForeground(active: Boolean) = coordinator.setForeground(active)
 
     fun clearCache() = coordinator.clearCache()
 }

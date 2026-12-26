@@ -1,6 +1,7 @@
 package io.ericlee.niconeko.data.translation
 
 import io.ericlee.niconeko.data.ClientIdentity
+import io.ericlee.niconeko.data.readBoundedString
 import io.ericlee.niconeko.data.NetworkClient
 
 import java.io.File
@@ -62,7 +63,7 @@ data class TranslationState(
 
 class TranslationException(message: String) : IOException(message)
 
-/** Public Index-Translate endpoint by default; supports custom endpoint and optional API Key. */
+/** Public Index-Translate endpoint; single concurrency and bounded caching. */
 class TranslationRepository(
     cacheDirectory: File,
     private val client: OkHttpClient = NetworkClient.newBuilder(
@@ -72,47 +73,10 @@ class TranslationRepository(
     ).build(),
     private val endpoint: HttpUrl = ENDPOINT.toHttpUrl(),
     private val now: () -> Long = System::currentTimeMillis,
-    initialApiConfig: TranslationApiConfig = TranslationApiConfig(),
 ) {
     private val cache = TranslationCache(cacheDirectory)
     private val requests = Mutex()
     @Volatile private var retryAt = 0L
-    @Volatile private var apiConfig: TranslationApiConfig = initialApiConfig
-
-    fun isCustomEndpoint(): Boolean = apiConfig.isCustomEndpoint
-
-    fun updateApiConfig(config: TranslationApiConfig): Boolean {
-        val normalized = TranslationApiConfig(
-            endpoint = config.normalizedEndpoint,
-            apiKey = config.normalizedApiKey,
-            model = config.normalizedModel,
-        )
-        if (apiConfig == normalized) return false
-        apiConfig = normalized
-        retryAt = 0L
-        return true
-    }
-
-    /** Sends a minimal non-cached probe request against the supplied draft API config. */
-    suspend fun testConnection(config: TranslationApiConfig): String = withContext(Dispatchers.IO) {
-        val normalized = TranslationApiConfig(
-            endpoint = config.normalizedEndpoint,
-            apiKey = config.normalizedApiKey,
-            model = config.normalizedModel,
-        )
-        val targetEndpoint = normalized.resolvedEndpointOrNull(endpoint)
-            ?: throw TranslationException("自定义翻译请求地址无效，请在设置中检查。")
-        normalized.apiKeyError()?.let { throw TranslationException(it) }
-        normalized.modelError()?.let { throw TranslationException(it) }
-        val payload = buildChatPayload(
-            config = normalized,
-            systemPrompt = TranslationTarget.Chinese.systemPrompt,
-            prompt = TranslationTarget.Chinese.userPromptPrefix + "こんにちは",
-            maxTokens = 64,
-        )
-        val request = buildChatRequest(targetEndpoint, normalized, payload)
-        parseTranslation(client.newCall(request).awaitBody(normalized))
-    }
 
     /** Non-blocking memory cache lookup so UI can show cached translations without queueing work. */
     fun peekCached(text: String, target: TranslationTarget = TranslationTarget.Chinese): String? =
@@ -151,8 +115,7 @@ class TranslationRepository(
             if (remaining.isEmpty()) return@withLock results
             if (now() < retryAt) {
                 throw TranslationException(
-                    if (apiConfig.isCustomEndpoint) "自定义翻译服务繁忙，请稍后再试。"
-                    else "Bilibili 翻译服务繁忙，请稍后再试。",
+                    "Bilibili 翻译服务繁忙，请稍后再试。",
                 )
             }
             for (chunk in partitionTranslationBatch(remaining)) {
@@ -186,8 +149,7 @@ class TranslationRepository(
             cache.get(text, target)?.let { return@withLock it }
             if (now() < retryAt) {
                 throw TranslationException(
-                    if (apiConfig.isCustomEndpoint) "自定义翻译服务繁忙，请稍后再试。"
-                    else "Bilibili 翻译服务繁忙，请稍后再试。",
+                    "Bilibili 翻译服务繁忙，请稍后再试。",
                 )
             }
             val translated = buildString {
@@ -209,18 +171,9 @@ class TranslationRepository(
         // Nonlinguistic URL-only paragraphs never need a network request.
         if (URL_PATTERN.replace(text, "").isBlank()) return text
         val prompt = target.userPromptPrefix + text
-        val config = apiConfig
-        val targetEndpoint = config.resolvedEndpointOrNull(endpoint)
-            ?: throw TranslationException("自定义翻译请求地址无效，请在设置中检查。")
-        if (config.apiKeyError() != null) {
-            throw TranslationException("自定义翻译 API Key 格式无效，请在设置中检查。")
-        }
-        if (config.modelError() != null) {
-            throw TranslationException("自定义翻译模型名称格式无效，请在设置中检查。")
-        }
-        val payload = buildChatPayload(config, target.systemPrompt, prompt)
-        val request = buildChatRequest(targetEndpoint, config, payload)
-        val result = parseTranslation(client.newCall(request).awaitBody(config))
+        val payload = buildChatPayload(target.systemPrompt, prompt)
+        val request = buildChatRequest(payload)
+        val result = parseTranslation(client.newCall(request).awaitBody())
         if (originalUrls.any { !result.contains(it) }) {
             throw TranslationException("译文未能保留原文链接，请重试或查看原文。")
         }
@@ -228,12 +181,11 @@ class TranslationRepository(
     }
 
     private fun buildChatPayload(
-        config: TranslationApiConfig,
         systemPrompt: String,
         prompt: String,
         maxTokens: Int = 4096,
     ): JsonObject = buildJsonObject {
-        put("model", config.resolvedModel(MODEL))
+        put("model", MODEL)
         put("messages", buildJsonArray {
             add(buildJsonObject {
                 put("role", "system")
@@ -244,28 +196,14 @@ class TranslationRepository(
         put("temperature", 0)
         put("max_tokens", maxTokens)
         put("stream", false)
-        // Bilibili's hosted Index-Translate accepts chat_template_kwargs; standard OpenAI-compatible
-        // endpoints may reject unknown fields with HTTP 400.
-        if (!config.isCustomEndpoint) {
-            put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
-        }
+        put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
     }
 
-    private fun buildChatRequest(
-        targetEndpoint: HttpUrl,
-        config: TranslationApiConfig,
-        payload: JsonObject,
-    ): Request {
-        val requestBuilder = Request.Builder().url(targetEndpoint)
-            .header("User-Agent", ClientIdentity.USER_AGENT)
-            .header("Accept", "application/json")
-        if (config.hasApiKey) {
-            requestBuilder.header("Authorization", "Bearer ${config.normalizedApiKey}")
-        }
-        return requestBuilder
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-    }
+    private fun buildChatRequest(payload: JsonObject): Request = Request.Builder().url(endpoint)
+        .header("User-Agent", ClientIdentity.USER_AGENT)
+        .header("Accept", "application/json")
+        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .build()
 
     private suspend fun translateBatchChunk(
         items: List<String>,
@@ -289,18 +227,9 @@ class TranslationRepository(
                 append('[').append(index + 1).append("] ").append(sanitized).append('\n')
             }
         }
-        val config = apiConfig
-        val targetEndpoint = config.resolvedEndpointOrNull(endpoint)
-            ?: throw TranslationException("自定义翻译请求地址无效，请在设置中检查。")
-        if (config.apiKeyError() != null) {
-            throw TranslationException("自定义翻译 API Key 格式无效，请在设置中检查。")
-        }
-        if (config.modelError() != null) {
-            throw TranslationException("自定义翻译模型名称格式无效，请在设置中检查。")
-        }
-        val payload = buildChatPayload(config, systemPrompt, prompt)
-        val request = buildChatRequest(targetEndpoint, config, payload)
-        val raw = parseTranslation(client.newCall(request).awaitBody(config))
+        val payload = buildChatPayload(systemPrompt, prompt)
+        val request = buildChatRequest(payload)
+        val raw = parseTranslation(client.newCall(request).awaitBody())
         val parsed = parseBatchTranslation(raw, items.size)
         if (parsed.isEmpty()) {
             throw TranslationException("批量翻译未能解析有效译文，请重试。")
@@ -319,7 +248,7 @@ class TranslationRepository(
         return matched
     }
 
-    private suspend fun Call.awaitBody(config: TranslationApiConfig): String = suspendCancellableCoroutine { continuation ->
+    private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -330,16 +259,16 @@ class TranslationRepository(
                 response.use {
                     try {
                         if (!it.isSuccessful) {
-                            if ((it.code == 429 || it.code == 503) && apiConfig == config) {
+                            if (it.code == 429 || it.code == 503) {
                                 retryAt = now() + retryDelayMillis(it.header("Retry-After"), now())
                             }
                             throw TranslationException(when (it.code) {
-                                429, 503 -> if (config.isCustomEndpoint) "自定义翻译服务繁忙，请稍后再试。" else "Bilibili 翻译服务繁忙，请稍后再试。"
-                                401, 403 -> if (config.isCustomEndpoint) "自定义翻译服务拒绝了请求，请检查 API Key。" else "Bilibili 翻译服务拒绝了请求，暂时显示原文。"
-                                else -> if (config.isCustomEndpoint) "自定义翻译服务暂不可用（HTTP ${it.code}），请稍后重试。" else "Bilibili 翻译暂不可用（HTTP ${it.code}），请稍后重试。"
+                                429, 503 -> "Bilibili 翻译服务繁忙，请稍后再试。"
+                                401, 403 -> "Bilibili 翻译服务拒绝了请求，暂时显示原文。"
+                                else -> "Bilibili 翻译暂不可用（HTTP ${it.code}），请稍后重试。"
                             })
                         }
-                        val body = it.body?.string() ?: throw TranslationException("翻译服务返回了空响应。")
+                        val body = it.body?.readBoundedString() ?: throw TranslationException("翻译服务返回了空响应。")
                         if (continuation.isActive) continuation.resume(body)
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWithException(error)
@@ -482,7 +411,7 @@ internal class TranslationCache(private val directory: File, private val maxEntr
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun memoryKey(source: String, target: TranslationTarget): String =
-        "${target.cachePrefix}\n$source"
+        "index-translate-v1\n${target.cachePrefix}\n$source"
 
     private fun key(source: String, target: TranslationTarget): String {
         val digest = MessageDigest.getInstance("SHA-256")

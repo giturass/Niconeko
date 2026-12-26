@@ -304,6 +304,47 @@ class NotificationsControllerTest {
         assertNull(controller.state.value.error)
     }
 
+    @Test fun `minute polling preserves loaded pages and their continuation cursor`() = runTest {
+        val source = FakeSource().apply {
+            pageResult = { offset, _ -> when (offset) {
+                0 -> NotificationPage(listOf(item("first")), 20)
+                20 -> NotificationPage(listOf(item("second")), 40)
+                else -> NotificationPage(listOf(item("third")), null)
+            } }
+        }
+        val controller = NotificationsController(backgroundScope, source)
+        activate(controller); runCurrent()
+        controller.loadMore(); runCurrent()
+        testScheduler.advanceTimeBy(60_000); runCurrent()
+        assertEquals(listOf("first", "second"), controller.state.value.items.map { it.id })
+        controller.loadMore(); runCurrent()
+        assertEquals(40, source.pages.last().first)
+        assertEquals(listOf("first", "second", "third"), controller.state.value.items.map { it.id })
+        controller.foregroundActive(false)
+    }
+
+    @Test fun `polling removes a deleted head and adjusts the cursor while keeping older pages`() = runTest {
+        var changed = false
+        val source = FakeSource().apply {
+            pageResult = { offset, _ -> when {
+                offset == 0 && !changed -> NotificationPage(listOf(item("first"), item("second")), 2)
+                offset == 2 -> NotificationPage(listOf(item("third"), item("fourth")), 4)
+                offset == 0 -> NotificationPage(listOf(item("second"), item("third")), 2)
+                else -> NotificationPage(listOf(item("fifth")), null)
+            } }
+        }
+        val controller = NotificationsController(backgroundScope, source)
+        activate(controller); runCurrent()
+        controller.loadMore(); runCurrent()
+        changed = true
+        controller.refresh(preservePages = true); runCurrent()
+        assertEquals(listOf("second", "third", "fourth"), controller.state.value.items.map { it.id })
+        controller.loadMore(); runCurrent()
+        assertEquals(3, source.pages.last().first)
+        assertEquals(listOf("second", "third", "fourth", "fifth"), controller.state.value.items.map { it.id })
+        controller.foregroundActive(false)
+    }
+
     private fun activate(controller: NotificationsController) {
         controller.accountChanged("1", 1)
         controller.foregroundActive(true)

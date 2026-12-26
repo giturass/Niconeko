@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.actions
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.NetworkClient
 import io.ericlee.niconeko.data.account.AccountCookieJar
@@ -60,7 +62,24 @@ class VideoActionRepository(
     private val client: OkHttpClient = NetworkClient.shared,
     private val apiBase: HttpUrl = "https://nvapi.nicovideo.jp/".toHttpUrl(),
     private val watchBase: HttpUrl = "https://www.nicovideo.jp/".toHttpUrl(),
+    private val now: () -> Long = System::currentTimeMillis,
 ) : VideoActionSource, VideoLibrarySource {
+    private data class CachedPresence(val value: Boolean, val time: Long)
+    private data class CachedList(val videos: Set<String>, val time: Long)
+    private val cacheLock = Any()
+    private var cachedSession: String? = null
+    private var cacheRevision = 0L
+    private var cachedCatalog: Pair<Long, List<FavoriteList>>? = null
+    private val cachedPresence = LinkedHashMap<String, CachedPresence>(16, 0.75f, true)
+    private val cachedLists = LinkedHashMap<String, CachedList>(16, 0.75f, true)
+
+    private fun invalidateLookupCache() = synchronized(cacheLock) {
+        ++cacheRevision
+        cachedCatalog = null
+        cachedPresence.clear()
+        cachedLists.clear()
+    }
+
     override suspend fun libraryLists(): List<FavoriteList> = account().lists()
 
     override suspend fun libraryPage(listId: String?, page: Int): RemoteVideoPage {
@@ -79,7 +98,7 @@ class VideoActionRepository(
         val account = account()
         return coroutineScope {
             val like = async { account.likeStatus(videoId) }
-            val later = async { account.findItems("v1/users/me/watch-later", "watchLater", videoId).isNotEmpty() }
+            val later = async { account.readItems("v1/users/me/watch-later", "watchLater", videoId, stopAfterMatch = true).knownPresence() }
             val favorites = async { account.favoriteStatus(videoId) }
             VideoRemoteState(like.await(), later.await(), favorites.await())
         }
@@ -92,7 +111,7 @@ class VideoActionRepository(
 
     override suspend fun statusWatchLater(videoId: String): Boolean {
         validateVideoId(videoId)
-        return account().readItems("v1/users/me/watch-later", "watchLater", videoId).knownPresence()
+        return account().readItems("v1/users/me/watch-later", "watchLater", videoId, stopAfterMatch = true).knownPresence()
     }
 
     override suspend fun statusFavorite(videoId: String): Boolean {
@@ -131,6 +150,7 @@ class VideoActionRepository(
     }
 
     override suspend fun setFavorite(videoId: String, listId: String, desired: Boolean): Boolean {
+        invalidateLookupCache()
         validateVideoId(videoId)
         if (!validId(listId)) throw VideoActionException("收藏夹编号无效，请刷新列表。")
         val account = account()
@@ -149,6 +169,7 @@ class VideoActionRepository(
     }
 
     override suspend fun createFavoriteList(name: String): FavoriteList {
+        invalidateLookupCache()
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed.codePointCount(0, trimmed.length) > 100 || trimmed.any { it.code < 32 }) {
             throw VideoActionException("收藏夹名称须为 1–100 个字符。")
@@ -178,6 +199,7 @@ class VideoActionRepository(
     }
 
     override suspend fun deleteFavoriteList(listId: String) {
+        invalidateLookupCache()
         if (!validId(listId)) throw VideoActionException("收藏夹编号无效，请刷新列表。")
         val account = account()
         account.write(account.api("v1/users/me/mylists/$listId"), false, null)
@@ -191,12 +213,53 @@ class VideoActionRepository(
     private fun account(): AccountRequest {
         val session = sessionCookie()?.takeIf { it.isNotBlank() }
             ?: throw VideoActionException("登录后即可点赞、发送弹幕并同步收藏和稍后再看。", requiresLogin = true)
+        val revision = synchronized(cacheLock) {
+            if (cachedSession != session) {
+                cachedSession = session
+                invalidateLookupCache()
+            }
+            cacheRevision
+        }
         // One immutable credential for every page and subsequent write in this operation.
         return AccountRequest(client.newBuilder().cookieJar(AccountCookieJar { session })
-            .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build())
+            .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build(), session, revision)
     }
 
-    private inner class AccountRequest(private val client: OkHttpClient) {
+    private inner class AccountRequest(private val client: OkHttpClient, private val session: String, private val revision: Long) {
+        private fun cacheCurrent(): Boolean = cachedSession == session && cacheRevision == revision
+        private fun fresh(time: Long): Boolean = now() - time in 0..30_000L
+
+        private suspend fun statusLists(): List<FavoriteList> {
+            synchronized(cacheLock) {
+                cachedCatalog?.takeIf { cacheCurrent() && fresh(it.first) }?.let { return it.second }
+            }
+            val lists = lists()
+            synchronized(cacheLock) { if (cacheCurrent()) cachedCatalog = now() to lists }
+            return lists
+        }
+
+        private fun rememberPresence(videoId: String, value: Boolean): Boolean {
+            synchronized(cacheLock) {
+                if (cacheCurrent()) {
+                    cachedPresence[videoId] = CachedPresence(value, now())
+                    while (cachedPresence.size > 64) cachedPresence.remove(cachedPresence.keys.first())
+                }
+            }
+            return value
+        }
+
+        private fun rememberList(id: String, match: ItemMatches) {
+            if (!match.complete) return
+            synchronized(cacheLock) {
+                if (cacheCurrent()) {
+                    cachedLists[id] = CachedList(match.watchIds, now())
+                    while (cachedLists.size > 32 || cachedLists.values.sumOf { it.videos.size } > 20_000) {
+                        cachedLists.remove(cachedLists.keys.first())
+                    }
+                }
+            }
+        }
+
         fun api(path: String): HttpUrl = apiBase.newBuilder().addPathSegments(path).build()
 
         suspend fun lists(): List<FavoriteList> {
@@ -218,18 +281,30 @@ class VideoActionRepository(
         }
 
         suspend fun favoriteStatus(videoId: String): Boolean {
+            synchronized(cacheLock) {
+                cachedPresence[videoId]?.takeIf { cacheCurrent() && fresh(it.time) }?.let { return it.value }
+            }
             var unknown: VideoActionException? = null
-            for (list in lists()) {
+            for (list in statusLists()) {
                 currentCoroutineContext().ensureActive()
                 try {
-                    if (readItems("v1/users/me/mylists/${list.id}", "mylist", videoId).knownPresence()) return true
+                    val cached = synchronized(cacheLock) {
+                        cachedLists[list.id]?.takeIf { cacheCurrent() && fresh(it.time) }
+                    }
+                    if (cached != null) {
+                        if (videoId in cached.videos) return rememberPresence(videoId, true)
+                        continue
+                    }
+                    val match = readItems("v1/users/me/mylists/${list.id}", "mylist", videoId, stopAfterMatch = true)
+                    rememberList(list.id, match)
+                    if (match.knownPresence()) return rememberPresence(videoId, true)
                 } catch (error: VideoActionException) {
                     if (error.requiresLogin) throw error
                     if (unknown == null) unknown = error
                 }
             }
             unknown?.let { throw it }
-            return false
+            return rememberPresence(videoId, false)
         }
 
         suspend fun likeStatus(videoId: String): Boolean {
@@ -253,10 +328,11 @@ class VideoActionRepository(
             return match.ids
         }
 
-        /** Read every visible page even after a match; presence remains known with hidden rows. */
-        suspend fun readItems(path: String, container: String, videoId: String): ItemMatches {
+        /** Writes read every matching item; presence checks can stop at the first confirmed match. */
+        suspend fun readItems(path: String, container: String, videoId: String, stopAfterMatch: Boolean = false): ItemMatches {
             val seen = linkedSetOf<String>()
             val matching = linkedSetOf<String>()
+            val watchIds = linkedSetOf<String>()
             var total: Long? = null
             var invisible = false
             for (page in 1..MAX_PAGES) {
@@ -279,13 +355,15 @@ class VideoActionRepository(
                     val watchId = item.text("watchId")?.takeIf { VIDEO_ID.matches(it) } ?: invalidResponse()
                     // Repeated pages indicate a changed list or a broken pagination response.
                     if (!seen.add(id)) incompleteLists()
+                    watchIds += watchId
                     if (watchId == videoId) matching += id
                 }
                 if (!hasNext) {
                     if (seen.size.toLong() > reportedTotal || (!invisible && seen.size.toLong() != total)) incompleteLists()
-                    return ItemMatches(matching.toList(), complete = !invisible)
+                    return ItemMatches(matching.toList(), complete = !invisible, watchIds = watchIds)
                 }
                 if (items.isEmpty() || seen.size.toLong() >= reportedTotal) incompleteLists()
+                if (stopAfterMatch && matching.isNotEmpty()) return ItemMatches(matching.toList(), complete = false)
             }
             incompleteLists()
         }
@@ -326,7 +404,7 @@ class VideoActionRepository(
     }
 }
 
-private data class ItemMatches(val ids: List<String>, val complete: Boolean) {
+private data class ItemMatches(val ids: List<String>, val complete: Boolean, val watchIds: Set<String> = emptySet()) {
     fun knownPresence(): Boolean {
         if (ids.isNotEmpty()) return true
         if (!complete) incompleteLists()
@@ -353,7 +431,7 @@ private suspend fun Call.awaitResponse(write: Boolean): JsonObject? = suspendCan
         override fun onResponse(call: Call, response: Response) {
             try {
                 val root = response.use {
-                    val text = it.body?.string().orEmpty()
+                    val text = it.body?.readBoundedString().orEmpty()
                     val result = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
                     val meta = result?.get("meta") as? JsonObject
                     val status = meta?.number("status")?.takeIf { status -> status in 100L..599L }?.toInt()

@@ -171,42 +171,56 @@ class TranslationCoordinatorTest {
         assertNull(coordinator.stateFor("flaky").value)
     }
 
-    @Test fun `onConfigChanged cancels pending and clears errors while keeping succeeded translations`() = runTest {
+    @Test fun `pruning preserves a newly returned flow before its collector subscribes`() = runTest {
+        val coordinator = TranslationCoordinator(this, { "中文:$it" }, maxEntries = 1)
+        coordinator.stateFor("a")
+        coordinator.stateFor("b")
+        val captured = coordinator.stateFor("c")
+        coordinator.translate("c")
+        advanceUntilIdle()
+        assertEquals("中文:c", captured.value?.translated)
+    }
+
+    @Test fun `an unsubscribed flow held by the UI still receives results after cache eviction`() = runTest {
+        var version = 0
+        val coordinator = TranslationCoordinator(this, { "${++version}:$it" }, maxEntries = 1)
+        val captured = coordinator.stateFor("first")
+        coordinator.translate("first"); advanceUntilIdle()
+        coordinator.translate("second"); advanceUntilIdle()
+        coordinator.translate("first"); advanceUntilIdle()
+        assertEquals("3:first", captured.value?.translated)
+    }
+
+    @Test fun `foreground pause cancels requests and resumes the same observed flows`() = runTest {
         val gate = CompletableDeferred<Unit>()
-        var failTarget = true
-        val coordinator = TranslationCoordinator(
-            scope = this,
-            translateText = { text ->
-                when (text) {
-                    "ok" -> "成功"
-                    "err" -> if (failTarget) throw TranslationException("失败") else "恢复"
-                    else -> {
-                        gate.await()
-                        "等待中"
-                    }
-                }
-            },
-        )
-        coordinator.translate("ok")
-        coordinator.translate("err")
-        advanceUntilIdle()
-        assertEquals("成功", coordinator.stateFor("ok").value?.translated)
-        assertEquals("失败", coordinator.stateFor("err").value?.error)
-
-        coordinator.translate("inflight")
+        val calls = mutableListOf<String>()
+        val coordinator = TranslationCoordinator(this, { text -> calls += text; gate.await(); "中文:$text" })
+        val first = coordinator.stateFor("first")
+        val second = coordinator.stateFor("second")
+        coordinator.translate("first")
         testScheduler.runCurrent()
-        assertTrue(coordinator.stateFor("inflight").value?.loading == true)
-
-        coordinator.onConfigChanged()
+        coordinator.setForeground(false)
+        coordinator.translate("second")
+        testScheduler.runCurrent()
+        assertEquals(listOf("first"), calls)
+        assertNull(first.value)
+        gate.complete(Unit)
+        coordinator.setForeground(true)
         advanceUntilIdle()
-        assertEquals("成功", coordinator.stateFor("ok").value?.translated)
-        assertNull(coordinator.stateFor("err").value)
-        assertNull(coordinator.stateFor("inflight").value)
+        assertEquals("中文:first", first.value?.translated)
+        assertEquals("中文:second", second.value?.translated)
+        coordinator.cancelPending()
+    }
 
-        failTarget = false
-        coordinator.translate("err")
+    @Test fun `canceling paused translation discards work instead of restarting it`() = runTest {
+        var calls = 0
+        val coordinator = TranslationCoordinator(this, { calls++; it })
+        coordinator.setForeground(false)
+        repeat(300) { coordinator.translate("$it") }
+        coordinator.cancelPending()
+        coordinator.setForeground(true)
         advanceUntilIdle()
-        assertEquals("恢复", coordinator.stateFor("err").value?.translated)
+        assertEquals(0, calls)
     }
 
     @Test fun `revision increments on completed translations and cache clear`() = runTest {

@@ -36,6 +36,10 @@ class RemoteLibraryController(private val scope: CoroutineScope, private val sou
     private var nextPage = 1
     private var job: Job? = null
     private var catalogUnknown = false
+    private var loadedKind: String? = null
+    private var dirty = false
+    private var suspendedRefresh = false
+    private var suspendedMore = false
 
     fun accountChanged(revision: Long, authenticated: Boolean) {
         if (this.revision == revision && this.authenticated == authenticated) return
@@ -43,6 +47,7 @@ class RemoteLibraryController(private val scope: CoroutineScope, private val sou
         this.revision = revision
         this.authenticated = authenticated
         catalogUnknown = false
+        loadedKind = null; dirty = false; suspendedRefresh = false; suspendedMore = false
         mutableState.value = RemoteLibraryState(kind = selectedKind ?: "Favorites", requiresLogin = !authenticated)
         if (selectedKind != null) refresh()
     }
@@ -50,11 +55,26 @@ class RemoteLibraryController(private val scope: CoroutineScope, private val sou
     fun select(kind: String?) {
         val actual = kind?.takeIf { it == "Favorites" || it == "WatchLater" }
         if (selectedKind == actual) return
-        invalidate()
+        cancel()
         selectedKind = actual
+        if (actual == null) return
+        if (state.value.kind == actual && loadedKind == actual) {
+            resume()
+            return
+        }
         catalogUnknown = false
-        mutableState.value = RemoteLibraryState(kind = actual ?: "Favorites", requiresLogin = !authenticated)
-        if (actual != null) refresh()
+        loadedKind = null
+        suspendedRefresh = false; suspendedMore = false
+        mutableState.value = RemoteLibraryState(kind = actual, requiresLogin = !authenticated)
+        refresh()
+    }
+
+    fun resume() {
+        val kind = selectedKind ?: return
+        val more = suspendedMore
+        val refresh = suspendedRefresh || dirty || catalogUnknown || loadedKind != kind
+        suspendedMore = false; suspendedRefresh = false
+        if (refresh) refresh() else if (more) loadMore()
     }
 
     fun selectList(id: String) {
@@ -67,6 +87,7 @@ class RemoteLibraryController(private val scope: CoroutineScope, private val sou
     }
 
     fun refresh() {
+        suspendedRefresh = false; suspendedMore = false
         val kind = selectedKind ?: return
         invalidate()
         val recoveringDeletion = catalogUnknown
@@ -93,6 +114,7 @@ class RemoteLibraryController(private val scope: CoroutineScope, private val sou
     }
 
     fun loadMore() {
+        suspendedMore = false
         if (selectedKind == null || !authenticated || catalogUnknown || state.value.updating || job?.isActive == true || !state.value.hasMore) return
         page(reset = false)
     }
@@ -142,6 +164,7 @@ class RemoteLibraryController(private val scope: CoroutineScope, private val sou
                     hasUnavailableItems = result.hasUnavailableItems)
             }
         }
+        if (operation == generation) { loadedKind = kind; dirty = false }
     }
 
     private fun page(reset: Boolean) {
@@ -169,8 +192,12 @@ class RemoteLibraryController(private val scope: CoroutineScope, private val sou
         }
     }
 
-    fun cancel() { invalidate() }
-    fun changed() { if (selectedKind != null) refresh() }
+    fun cancel() {
+        suspendedRefresh = suspendedRefresh || state.value.loading
+        suspendedMore = suspendedMore || state.value.loadingMore
+        invalidate()
+    }
+    fun changed() { dirty = true; if (selectedKind != null) refresh() }
     private fun fail(operation: Long, error: Exception) {
         if (operation != generation) return
         mutableState.value = state.value.copy(error = (error as? VideoActionException)?.message ?: "账号列表加载失败，请稍后重试。",

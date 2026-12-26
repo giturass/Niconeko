@@ -29,31 +29,6 @@ class EncryptedSecretStoreTest {
         assertFalse(prefs.contains("enc_key"))
     }
 
-    @Test
-    fun appPreferencesMigratesLegacyPlaintextApiKeyToEncryptedStore() {
-        val prefs = InMemoryPrefs()
-        prefs.edit()
-            .putString("translation_api_url", "https://api.example.com/v1/chat/completions")
-            .putString("translation_api_key", "sk-legacy-plain")
-            .apply()
-
-        val key = aesKey()
-        val secretStore = EncryptedSecretStore(prefs, "translation_api_key_enc", "test-aad".toByteArray(), keyProvider = { key })
-        val appPrefs = AppPreferences(prefs, secretStore)
-
-        val loaded = appPrefs.settings.value.translationApi
-        assertEquals("https://api.example.com/v1/chat/completions", loaded.endpoint)
-        assertEquals("sk-legacy-plain", loaded.apiKey)
-        assertFalse(prefs.contains("translation_api_key"))
-        assertTrue(prefs.contains("translation_api_key_enc"))
-
-        appPrefs.setTranslationApi("https://api.example.com/v1/chat/completions", "sk-new-key", "gpt-4o-mini")
-        val reloaded = AppPreferences.readTranslationApiConfig(prefs, secretStore)
-        assertEquals("sk-new-key", reloaded.apiKey)
-        assertEquals("gpt-4o-mini", reloaded.model)
-        assertFalse(prefs.contains("translation_api_key"))
-    }
-
     private class InMemoryPrefs : SharedPreferences {
         private val map = LinkedHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = LinkedHashMap(map)

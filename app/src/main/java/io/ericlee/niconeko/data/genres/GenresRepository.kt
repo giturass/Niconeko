@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.genres
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.NetworkClient
 
@@ -52,7 +54,7 @@ class GenresRepository(
                 response.use {
                     try {
                         if (!it.isSuccessful) throw IOException("官方分区加载失败（HTTP ${it.code}），请稍后重试。")
-                        val genres = parseGenres(it.body?.string().orEmpty())
+                        val genres = parseGenres(it.body?.readBoundedString().orEmpty())
                         if (continuation.isActive) continuation.resume(genres)
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWithException(error)

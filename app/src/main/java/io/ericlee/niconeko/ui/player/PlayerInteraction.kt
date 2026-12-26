@@ -2,6 +2,14 @@ package io.ericlee.niconeko.ui.player
 
 import kotlinx.coroutines.launch
 
+internal enum class PlaybackToggleAction { Pause, Play, Restart, Retry }
+
+internal fun playbackToggleAction(ended: Boolean, playWhenReady: Boolean, isLive: Boolean): PlaybackToggleAction = when {
+    ended -> if (isLive) PlaybackToggleAction.Retry else PlaybackToggleAction.Restart
+    playWhenReady -> PlaybackToggleAction.Pause
+    else -> PlaybackToggleAction.Play
+}
+
 internal fun timelineFraction(position: Long, duration: Long): Float =
     if (duration <= 0) 0f else (position.coerceIn(0, duration).toDouble() / duration).toFloat()
 

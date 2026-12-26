@@ -1,5 +1,32 @@
 package io.ericlee.niconeko.data.player
 
+internal data class VodResumeState(val positionMs: Long, val playWhenReady: Boolean)
+
+internal class VodRecoveryState {
+    private var generation = 0L
+    private var positionMs: Long? = null
+
+    fun begin(currentPositionMs: Long, savedPositionMs: Long): Long {
+        positionMs = currentPositionMs.takeIf { it > 0 } ?: savedPositionMs.coerceAtLeast(0)
+        return ++generation
+    }
+
+    fun onSeek(positionMs: Long) {
+        if (this.positionMs != null) this.positionMs = positionMs.coerceAtLeast(0)
+    }
+
+    fun complete(request: Long, playWhenReady: Boolean): VodResumeState? {
+        if (request != generation) return null
+        val position = positionMs ?: return null
+        positionMs = null
+        return VodResumeState(position, playWhenReady)
+    }
+
+    fun cancel(request: Long) {
+        if (request == generation) positionMs = null
+    }
+}
+
 /**
  * Bounded automatic re-authorization policy for VOD HLS sessions.
  *

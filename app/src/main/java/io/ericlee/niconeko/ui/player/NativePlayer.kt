@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.ui.player
 
+import io.ericlee.niconeko.data.player.VideoDetails
+
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
@@ -74,6 +76,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifier = Modifier,
     sessionCookie: String? = null,
     onLogin: () -> Unit = {},
+    onVideoMetadata: (VideoDetails) -> Unit = {},
     onLiveMetadata: (String, String, String, Creator?) -> Unit = { _, _, _, _ -> },
     onLiveEnded: () -> Unit = {},
     videoTitle: String = "",
@@ -179,7 +182,7 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
         NativePlayerContent(videoId, onRetry, modifier, videoTitle,
             onBack, onShare, fullscreen, onToggleFullscreen, onExitFullscreen,
             onPortraitVideoChanged, danmaku, onDanmakuChange,
-            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, commentNicoruRepository, !sessionCookie.isNullOrBlank(), onLogin, onLiveMetadata, onLiveEnded, commentBridge, challengeController, translationModel)
+            minimized, onExpand, onCloseMini, currentSession, commentPostRepository, commentNicoruRepository, !sessionCookie.isNullOrBlank(), onLogin, onVideoMetadata, onLiveMetadata, onLiveEnded, commentBridge, challengeController, translationModel)
     }
 }
 
@@ -199,6 +202,7 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     commentNicoruRepository: CommentNicoruRepository,
     authenticated: Boolean,
     onLogin: () -> Unit,
+    onVideoMetadata: (VideoDetails) -> Unit,
     onLiveMetadata: (String, String, String, Creator?) -> Unit,
     onLiveEnded: () -> Unit,
     commentBridge: PlayerCommentBridge,
@@ -273,6 +277,9 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
     val liveComments by session.liveComments.collectAsState()
     val displayedComments = if (isLive) liveComments.comments else comments
     val displayedCommentError = if (isLive) liveComments.error else commentError
+    val videoDetails by session.videoDetails.collectAsState()
+    val videoMetadataCallback by rememberUpdatedState(onVideoMetadata)
+    LaunchedEffect(videoDetails) { videoDetails?.let { videoMetadataCallback(it) } }
     val metadataCallback by rememberUpdatedState(onLiveMetadata)
     val endedCallback by rememberUpdatedState(onLiveEnded)
     LaunchedEffect(source) {

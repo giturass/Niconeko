@@ -1,6 +1,7 @@
 package io.ericlee.niconeko.data.player
 
 import android.content.SharedPreferences
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -57,6 +58,22 @@ class PlaybackPositionStoreTest {
         store.put("sm9", 0L)
         assertEquals(0, store.size())
         assertEquals(0L, store.get("sm9"))
+    }
+
+    @Test fun `pending writes coalesce and preserve the latest positions across recreation`() {
+        val prefs = InMemoryPrefs()
+        val pending = mutableListOf<() -> Unit>()
+        val store = PlaybackPositionStore(prefs, writeInBackground = { pending += it })
+        store.put("sm9", 1000)
+        store.put("sm10", 2000)
+        store.put("sm9", 3000)
+        store.put("sm9", 3000)
+        assertEquals(1, pending.size)
+        assertNull(prefs.getString(PlaybackPositionStore.KEY_ENTRIES, null))
+        pending.single().invoke()
+        val restored = PlaybackPositionStore(prefs)
+        assertEquals(3000L, restored.get("sm9"))
+        assertEquals(2000L, restored.get("sm10"))
     }
 
     private class InMemoryPrefs : SharedPreferences {

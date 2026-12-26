@@ -69,12 +69,12 @@ class NotificationsController(
             return
         }
         refreshUnread()
-        if (selected || state.value.items.isEmpty()) refresh()
+        if (selected || state.value.items.isEmpty()) refresh(preservePages = state.value.items.isNotEmpty())
         pollJob = scope.launch {
             while (true) {
                 delay(60_000)
                 refreshUnread()
-                if (selected && pageJob?.isActive != true && writes.isEmpty()) refresh()
+                if (selected && pageJob?.isActive != true && writes.isEmpty()) refresh(preservePages = true)
             }
         }
     }
@@ -85,7 +85,7 @@ class NotificationsController(
         cancelPage()
         if (active) {
             refreshUnread()
-            refresh()
+            refresh(preservePages = state.value.items.isNotEmpty())
         }
     }
 
@@ -110,12 +110,14 @@ class NotificationsController(
         }
     }
 
-    fun refresh() {
+    fun refresh(preservePages: Boolean = false) {
         if (!foreground || userId == null) return
         cancelPage()
-        nextOffset = null
-        pagesRead = 0
-        readPage(0, reset = true)
+        if (!preservePages) {
+            nextOffset = null
+            pagesRead = 0
+        }
+        readPage(0, reset = !preservePages, refreshHead = preservePages)
     }
 
     fun loadMore() {
@@ -128,12 +130,12 @@ class NotificationsController(
         readPage(offset, reset = false)
     }
 
-    private fun readPage(offset: Int, reset: Boolean) {
+    private fun readPage(offset: Int, reset: Boolean, refreshHead: Boolean = false) {
         val requestedUser = userId ?: return
         val session = source.captureSession()
         val accountEpoch = epoch
         val operation = ++pageGeneration
-        mutableState.value = state.value.copy(loading = reset, loadingMore = !reset, error = null)
+        mutableState.value = state.value.copy(loading = reset, loadingMore = !reset && !refreshHead, error = null)
         pageJob = scope.launch {
             try {
                 val page = source.page(offset = offset, sessionCookie = session)
@@ -141,11 +143,32 @@ class NotificationsController(
                 if (page.nextOffset?.let { it <= offset || page.items.isEmpty() } == true) {
                     throw NotificationsException("消息通知分页数据异常，请刷新后重试。")
                 }
-                nextOffset = page.nextOffset
-                pagesRead += 1
-                mutableState.value = state.value.copy(items =
-                    (if (reset) page.items else state.value.items + page.items).distinctBy { it.id },
-                    hasMore = nextOffset != null, requiresLogin = false)
+                val previous = state.value.items
+                if (refreshHead && pagesRead > 0) {
+                    val oldIndexes = previous.withIndex().associate { it.value.id to it.index }
+                    val anchor = page.items.withIndex().firstOrNull { it.value.id in oldIndexes }
+                    nextOffset = if (anchor != null && nextOffset != null && page.nextOffset != null) {
+                        (nextOffset!! + anchor.index - oldIndexes.getValue(anchor.value.id)).coerceAtLeast(page.nextOffset)
+                    } else {
+                        pagesRead = 1
+                        page.nextOffset
+                    }
+                } else {
+                    nextOffset = page.nextOffset
+                    pagesRead += 1
+                }
+                val merged = if (reset) page.items else if (refreshHead) {
+                    val old = previous.associateBy { it.id }
+                    val oldIndexes = previous.withIndex().associate { it.value.id to it.index }
+                    val covered = page.items.mapNotNull { oldIndexes[it.id] }.maxOrNull() ?: -1
+                    val currentIds = page.items.map { it.id }.toSet()
+                    page.items.map { item -> if (old[item.id]?.read == true) item.copy(read = true) else item } +
+                        previous.filterIndexed { index, item -> index > covered || item.id in currentIds }
+                } else previous + page.items
+                val items = merged.distinctBy { it.id }.sortedByDescending {
+                    runCatching { java.time.OffsetDateTime.parse(it.createdAt).toInstant().toEpochMilli() }.getOrDefault(Long.MIN_VALUE)
+                }
+                mutableState.value = state.value.copy(items = items.take(2_000), hasMore = nextOffset != null, requiresLogin = false)
                 onReceived(requestedUser, page.items)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {

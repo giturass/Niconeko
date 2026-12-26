@@ -3,7 +3,6 @@ package io.ericlee.niconeko.data.preferences
 import android.content.SharedPreferences
 import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.ThemeMode
-import io.ericlee.niconeko.data.translation.TranslationApiConfig
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -55,27 +54,13 @@ class AppPreferencesTest {
         assertEquals(listOf("猫"), AppPreferences(storage).searchHistory.value)
     }
 
-    @Test fun `custom translation api config is trimmed persisted and resettable`() {
+    @Test fun `retired translation endpoint model and secrets are discarded`() {
         val storage = MemoryPreferences()
-        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val secretStore = EncryptedSecretStore(storage, "translation_api_key_enc", "test-aad".toByteArray(), keyProvider = { key })
-        val preferences = AppPreferences(storage, secretStore)
-        preferences.setTranslationApi("  https://translate.example.com/v1/chat/completions  ", "  sk-secret-123  ", "  gpt-4o-mini  ")
-        val restored = AppPreferences(storage, secretStore).settings.value.translationApi
-        assertEquals(
-            TranslationApiConfig("https://translate.example.com/v1/chat/completions", "sk-secret-123", "gpt-4o-mini"),
-            restored,
-        )
-        assertFalse(restored.toString().contains("sk-secret-123"))
-        assertFalse(restored.toString().contains("translate.example.com"))
-        assertFalse(storage.contains("translation_api_key"))
-
-        preferences.setTranslationApi("   ", "", "  ")
-        assertEquals(TranslationApiConfig(), AppPreferences(storage, secretStore).settings.value.translationApi)
-        assertFalse(storage.contains("translation_api_url"))
-        assertFalse(storage.contains("translation_api_model"))
-        assertFalse(storage.contains("translation_api_key"))
-        assertFalse(storage.contains("translation_api_key_enc"))
+        val retired = listOf("translation_api_url", "translation_api_model", "translation_api_key", "translation_api_key_enc")
+        storage.edit().apply { retired.forEach { putString(it, "retired-value") }; putBoolean("auto_translate", false) }.apply()
+        val settings = AppPreferences(storage).settings.value
+        retired.forEach { assertFalse(storage.contains(it)) }
+        assertFalse(settings.autoTranslate)
     }
 
     @Test fun `comment translation preferences default to false and survive recreation`() {

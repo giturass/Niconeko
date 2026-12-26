@@ -683,6 +683,23 @@ class VideoActionControllerTest {
         assertNull(controller.state.value[first.id]!!.favorite)
     }
 
+    @Test fun `like is writable while a delayed favorite scan is still pending`() = runTest {
+        val favorite = CompletableDeferred<Boolean>()
+        val source = object : FakeSource() {
+            override suspend fun statusFavorite(videoId: String): Boolean = withContext(NonCancellable) { favorite.await() }
+        }
+        val controller = VideoActionController(backgroundScope, source)
+        controller.accountChanged(1, true); controller.select(first); runCurrent()
+        assertTrue(controller.state.value[first.id]!!.loading)
+        controller.toggleLike(first); runCurrent()
+        assertEquals(true, controller.state.value[first.id]!!.liked)
+        assertTrue(source.calls.contains("setLike:sm9:true"))
+        favorite.complete(false); runCurrent()
+        assertEquals(true, controller.state.value[first.id]!!.liked)
+        assertFalse(controller.state.value[first.id]!!.updating)
+        controller.cancel()
+    }
+
     private open class FakeSource : VideoActionSource {
         val calls = mutableListOf<String>()
         override suspend fun loadState(videoId: String): VideoRemoteState {

@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.history
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
@@ -76,7 +78,7 @@ class WatchHistoryRepository(
                     try {
                         val result = response.use {
                             if (!it.isSuccessful) throw serviceError(it.code)
-                            parseWatchHistoryPage(it.body?.string() ?: invalidResponse(), cursor, limit)
+                            parseWatchHistoryPage(it.body?.readBoundedString() ?: invalidResponse(), cursor, limit)
                         }
                         if (continuation.isActive) continuation.resume(result)
                     } catch (error: Exception) {

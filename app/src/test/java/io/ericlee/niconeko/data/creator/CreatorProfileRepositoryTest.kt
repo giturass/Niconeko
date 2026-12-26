@@ -23,7 +23,7 @@ class CreatorProfileRepositoryTest {
 
     @Before fun setUp() {
         server = MockWebServer().apply { start() }
-        repository = CreatorProfileRepository(OkHttpClient(), server.url("/"))
+        repository = CreatorProfileRepository(OkHttpClient(), server.url("/"), channelBase = server.url("/"))
     }
     @After fun tearDown() = server.shutdown()
 
@@ -108,15 +108,79 @@ class CreatorProfileRepositoryTest {
         assertTrue(expectError { repository.videos(creator) }.message!!.contains("限制访问"))
     }
 
-    @Test fun `invalid identities and channel pages never call the user API`() = runBlocking {
-        expectError { repository.profile(creator.copy(type = CreatorType.Channel)) }
-        expectError { repository.videos(creator.copy(type = CreatorType.Channel)) }
+    @Test fun `invalid identities and page numbers never issue requests`() = runBlocking {
         try { repository.profile(creator.copy(id = "../4")); fail("Invalid identity") }
         catch (_: IllegalArgumentException) { }
         try { repository.videos(creator, page = 0); fail("Invalid page") }
         catch (_: IllegalArgumentException) { }
         assertEquals(0, server.requestCount)
     }
+
+    @Test fun `channel profile reads official heading metadata and no account cookie`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""<html><h1 class="channel_name"><a>频道 &amp; 名称</a></h1>
+            <meta property="og:description" content="真实简介 &amp; 内容">
+            <meta property="og:image" content="http://example.org/channel.jpg"></html>"""))
+        val profile = repository.profile(creator.copy(type = CreatorType.Channel))
+        assertEquals("频道 & 名称", profile.creator.name)
+        assertEquals("真实简介 & 内容", profile.description)
+        assertEquals("https://example.org/channel.jpg", profile.creator.iconUrl)
+        val request = server.takeRequest()
+        assertEquals("/ch4", request.path)
+        assertFalse(request.getHeader("User-Agent")!!.contains("Android"))
+        assertNull(request.getHeader("Cookie"))
+    }
+
+    @Test fun `channel rss maps real videos and uses its fixed raw page window`() = runBlocking {
+        val channel = creator.copy(type = CreatorType.Channel)
+        server.enqueue(MockResponse().setBody(channelFeed((1..20).joinToString("") { channelItem("so$it") })))
+        val first = repository.videos(channel)
+        assertEquals(20, first.videos.size)
+        assertEquals(2, first.nextPage)
+        assertNull(first.totalCount)
+        val video = first.videos.first()
+        assertEquals("タイトル & 歌", video.title)
+        assertEquals("猫 & 犬\n次", video.description)
+        assertEquals(124, video.durationSeconds)
+        assertEquals(CreatorType.Channel, video.creator!!.type)
+        assertFalse(video.countsKnown)
+        val request = server.takeRequest()
+        assertEquals("/ch4/video", request.requestUrl!!.encodedPath)
+        assertFalse(request.getHeader("User-Agent")!!.contains("Android"))
+        assertEquals("2.0", request.requestUrl!!.queryParameter("rss"))
+        assertEquals("1", request.requestUrl!!.queryParameter("page"))
+        assertNull(request.getHeader("Cookie"))
+        server.enqueue(MockResponse().setBody(channelFeed(channelItem("so30"))))
+        assertNull(repository.videos(channel, page = 2).nextPage)
+    }
+
+    @Test fun `channel rss rejects a different identity external links and doctype`() = runBlocking {
+        val channel = creator.copy(type = CreatorType.Channel)
+        server.enqueue(MockResponse().setBody(channelFeed(channelItem("so9")).replace("/ch4/video", "/ch5/video")))
+        expectError { repository.videos(channel) }
+        server.enqueue(MockResponse().setBody(channelFeed(channelItem("so9")).replace("www.nicovideo.jp/watch", "example.org/watch")))
+        assertTrue(repository.videos(channel).videos.isEmpty())
+        server.enqueue(MockResponse().setBody("<!DOCTYPE rss SYSTEM 'https://example.org/external'>" + channelFeed("")))
+        expectError { repository.videos(channel) }
+        Unit
+    }
+
+    @Test fun `custom channel layout can use its actual open graph title`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""<html><meta property="og:title" content="频道名称 - ニコニコチャンネル">
+            <meta property="og:description" content="真实简介"></html>"""))
+        assertEquals("频道名称", repository.profile(creator.copy(type = CreatorType.Channel)).creator.name)
+    }
+
+    @Test fun `channel rss accepts the official canonical slug without losing posts`() = runBlocking {
+        server.enqueue(MockResponse().setBody(channelFeed(channelItem("so9")).replace("/ch4/video", "/official-channel/video")))
+        assertEquals(listOf("so9"), repository.videos(creator.copy(type = CreatorType.Channel)).videos.map { it.id })
+    }
+
+    private fun channelFeed(items: String) = """<rss version="2.0"><channel>
+        <title>频道</title><link>https://ch.nicovideo.jp/ch4/video</link>$items</channel></rss>"""
+    private fun channelItem(id: String) = """<item><title>タイトル &amp; 歌</title>
+        <link>https://www.nicovideo.jp/watch/$id</link><pubDate>Wed, 21 May 2025 00:44:33 +0900</pubDate>
+        <description><![CDATA[<img src="http://example.org/video.jpg">
+        <p class="nico-description">猫 &amp; 犬<br>次</p><strong class="nico-info-length">2:04</strong>]]></description></item>"""
 
     @Test fun `leaving profile cancels request and permits a new request`() = runBlocking {
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))

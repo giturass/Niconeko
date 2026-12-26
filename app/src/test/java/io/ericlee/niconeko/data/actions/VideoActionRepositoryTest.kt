@@ -511,6 +511,57 @@ class VideoActionRepositoryTest {
         }
     }
 
+    @Test fun `favorite presence stops on a match without reading the next page or list`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(json(lists("1", "2")))
+            server.enqueue(json(page("mylist", "sm9", total = 101, next = true)))
+            val repository = source(server)
+            assertTrue(repository.statusFavorite("sm9"))
+            assertTrue(repository.statusFavorite("sm9"))
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test fun `complete favorite snapshot answers other videos and expires without crossing accounts`() = runBlocking {
+        MockWebServer().use { server ->
+            var clock = 1000L
+            var session = "user_session_first"
+            server.enqueue(json(lists("1")))
+            server.enqueue(json(page("mylist", "sm9", total = 1)))
+            val repository = VideoActionRepository({ session }, OkHttpClient(), server.url("/"), server.url("/"), now = { clock })
+            assertTrue(repository.statusFavorite("sm9"))
+            assertFalse(repository.statusFavorite("sm10"))
+            assertEquals(2, server.requestCount)
+            clock += 30_001
+            server.enqueue(json(lists()))
+            assertFalse(repository.statusFavorite("sm9"))
+            assertEquals(3, server.requestCount)
+            session = "user_session_second"
+            server.enqueue(json(lists("1")))
+            server.enqueue(json(page("mylist", "sm9", total = 1)))
+            assertTrue(repository.statusFavorite("sm9"))
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test fun `favorite write invalidates a cached complete snapshot before requery`() = runBlocking {
+        MockWebServer().use { server ->
+            var present = true
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when {
+                    request.method == "DELETE" -> { present = false; MockResponse().setResponseCode(204) }
+                    request.requestUrl!!.encodedPath == "/v1/users/me/mylists" -> json(lists("1"))
+                    else -> json(if (present) page("mylist", "sm9", total = 1) else page("mylist"))
+                }
+            }
+            val repository = source(server)
+            assertTrue(repository.statusFavorite("sm9"))
+            assertFalse(repository.setFavorite("sm9", "1", false))
+            assertFalse(repository.statusFavorite("sm9"))
+            assertEquals(6, server.requestCount)
+        }
+    }
+
     private fun source(server: MockWebServer, session: () -> String? = { "user_session_verified" }) =
         VideoActionRepository(session, OkHttpClient(), server.url("/"), server.url("/"))
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)

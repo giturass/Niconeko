@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.account
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.NetworkClient
 
@@ -58,7 +60,7 @@ internal class AccountService(
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     try {
-                        val profile = parseAccountResponse(it.code, it.body?.string().orEmpty())
+                        val profile = parseAccountResponse(it.code, it.body?.readBoundedString().orEmpty())
                         if (continuation.isActive) continuation.resume(profile)
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWithException(error)

@@ -458,6 +458,60 @@ class RemoteLibraryControllerTest {
         assertTrue(deletions.isEmpty())
     }
 
+    @Test fun `leaving and returning to a loaded library preserves its pages and cursor`() = runTest {
+        val source = object : FakeSource() {
+            override suspend fun libraryPage(listId: String?, page: Int): RemoteVideoPage {
+                pages += listId to page
+                return RemoteVideoPage(listOf(when (page) { 1 -> first; 2 -> second; else -> third }), 3, page < 3)
+            }
+        }
+        val controller = RemoteLibraryController(this, source)
+        controller.accountChanged(1, true); controller.select("WatchLater"); advanceUntilIdle()
+        controller.loadMore(); advanceUntilIdle()
+        controller.select(null)
+        assertEquals(listOf(first, second), controller.state.value.videos)
+        controller.select("WatchLater"); advanceUntilIdle()
+        assertEquals(listOf(1, 2), source.pages.map { it.second })
+        controller.loadMore(); advanceUntilIdle()
+        assertEquals(listOf(first, second, third), controller.state.value.videos)
+        assertEquals(listOf(1, 2, 3), source.pages.map { it.second })
+    }
+
+    @Test fun `library writes while inactive cause a fresh read when returning`() = runTest {
+        var items = listOf(first)
+        val source = object : FakeSource() {
+            override suspend fun libraryPage(listId: String?, page: Int): RemoteVideoPage {
+                pages += listId to page
+                return RemoteVideoPage(items, items.size, false)
+            }
+        }
+        val controller = RemoteLibraryController(this, source)
+        controller.accountChanged(1, true); controller.select("WatchLater"); advanceUntilIdle()
+        controller.select(null); items = listOf(second); controller.changed()
+        controller.select("WatchLater"); advanceUntilIdle()
+        assertEquals(listOf(second), controller.state.value.videos)
+        assertEquals(2, source.pages.size)
+    }
+
+    @Test fun `resuming a background library request retries only the interrupted page`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var secondReads = 0
+        val source = object : FakeSource() {
+            override suspend fun libraryPage(listId: String?, page: Int): RemoteVideoPage {
+                pages += listId to page
+                if (page == 1) return RemoteVideoPage(listOf(first), 2, true)
+                if (++secondReads == 1) gate.await()
+                return RemoteVideoPage(listOf(second), 2, false)
+            }
+        }
+        val controller = RemoteLibraryController(backgroundScope, source)
+        controller.accountChanged(1, true); controller.select("WatchLater"); runCurrent()
+        controller.loadMore(); runCurrent(); controller.cancel(); controller.resume(); runCurrent()
+        assertEquals(listOf(first, second), controller.state.value.videos)
+        assertEquals(listOf(1, 2, 2), source.pages.map { it.second })
+        controller.cancel()
+    }
+
     private open inner class FakeSource : VideoLibrarySource {
         var listReads = 0
         val pages = mutableListOf<Pair<String?, Int>>()

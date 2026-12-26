@@ -38,8 +38,15 @@ fun LiveBrowseScreen(
     modifier: Modifier = Modifier,
 ) {
     var query by rememberSaveable { mutableStateOf(state.query) }
+    var displayedQuery by rememberSaveable { mutableStateOf(state.query) }
     val grid = rememberLazyGridState()
-    LaunchedEffect(state.query) { query = state.query; grid.scrollToItem(0) }
+    LaunchedEffect(state.query) {
+        query = state.query
+        if (displayedQuery != state.query) {
+            displayedQuery = state.query
+            grid.scrollToItem(0)
+        }
+    }
     val canLoadMore = state.hasMore && !state.loading && !state.loadingMore && state.error == null
     LaunchedEffect(grid, canLoadMore) {
         if (canLoadMore) snapshotFlow {
@@ -90,7 +97,7 @@ fun LiveBrowseScreen(
                             state.query.isBlank() -> "暂时没有推荐直播"
                             else -> "没有找到正在直播的节目"
                         },
-                        "可以调整关键词，或输入直播编号和官方链接。") {
+                        ) {
                         if (state.hasMore) TextButton(onClick = onLoadMore, enabled = !state.loadingMore) {
                             Text(if (state.loadingMore) "加载中…" else "加载更多")
                         }

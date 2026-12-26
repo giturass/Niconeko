@@ -99,6 +99,21 @@ private enum class Destination(val label: String, val symbol: NicoSymbol) {
 
 private enum class MyPage { Account, Notifications, History, Favorites, WatchLater, Social, Settings }
 
+private data class AppPageSnapshot(
+    val destination: Destination,
+    val myPage: MyPage,
+    val searching: Boolean,
+    val profile: Creator?,
+    val homeLive: Boolean,
+    val profileIsSelf: Boolean,
+    val remoteLibrary: io.ericlee.niconeko.data.actions.RemoteLibraryState,
+) {
+    val key: String get() = profile?.let { "Creator:${it.key}" }
+        ?: if (searching) "Search"
+        else if (destination == Destination.My) "My:${myPage.name}"
+        else destination.name
+}
+
 @Composable
 private fun DestinationIcon(
     destination: Destination,
@@ -398,10 +413,12 @@ fun NicoApp(
     val accountSheetVisible by rememberUpdatedState(showAccountSheet || showSwitcherSheet)
     val showingMyAccount by rememberUpdatedState(destination == Destination.My && myPage == MyPage.Account &&
         !searching && profile == null && (video == null || minimized))
-    DisposableEffect(model, actionLifecycle) {
+    DisposableEffect(model, actionLifecycle, translationModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
+                    model.setBrowseForeground(false)
+                    translationModel.setForeground(false)
                     model.cancelVideoActions(); model.cancelRemoteLibrary(); model.cancelLive()
                     model.cancelHome(); model.cancelFollowedLive(); model.cancelWatchHistory()
                     model.cancelAccountSocial()
@@ -409,10 +426,12 @@ fun NicoApp(
                     model.setNotificationsForeground(false)
                 }
                 Lifecycle.Event.ON_START -> {
+                    model.setBrowseForeground(true)
+                    translationModel.setForeground(true)
                     notificationsAllowed = model.notificationsAllowed()
                     model.setNotificationsForeground(true)
                     activeActionsVideo?.let(model::refreshVideoActions)
-                    if (resumedLibraryKind != null) model.refreshRemoteLibrary()
+                    if (resumedLibraryKind != null) model.resumeRemoteLibrary()
                     if (showingLiveFeed) model.resumeLive()
                     if (showingHomeFeed) model.resumeHome()
                     if (showingActivity) model.resumeFollowedLive()
@@ -579,9 +598,6 @@ fun NicoApp(
     LaunchedEffect(settings.autoTranslate, settings.translateComments) {
         if (!settings.autoTranslate && !settings.translateComments) translationModel.cancelPending()
     }
-    LaunchedEffect(settings.translationApi) {
-        translationModel.updateApiConfig(settings.translationApi)
-    }
     BackHandler((video == null || minimized) && (profile != null || searching || destination != Destination.Home)) {
         when {
             profile != null -> closeCreator()
@@ -654,36 +670,34 @@ fun NicoApp(
                                 )
                             },
                         ) { insets ->
-                            val pageKey = profile?.let { "Creator:${it.key}" }
-                                ?: if (searching) "Search"
-                                else if (destination == Destination.My) "My:${myPage.name}"
-                                else destination.name
+                            val page = AppPageSnapshot(destination, myPage, searching, profile, homeLive, profileIsSelf, remoteLibrary)
                             @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                             val pageEffectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
                             AnimatedContent(
-                                targetState = pageKey,
+                                targetState = page,
+                                contentKey = { it.key },
                                 transitionSpec = { fadeIn(pageEffectsSpec) togetherWith fadeOut(pageEffectsSpec) },
                                 modifier = Modifier.padding(insets),
                                 label = "nicoAppPageTransition",
-                            ) { activeKey ->
-                                stateHolder.SaveableStateProvider(activeKey) {
+                            ) { activePage ->
+                                stateHolder.SaveableStateProvider(activePage.key) {
                                     when {
-                                        profile != null -> CreatorProfileScreen(profile, settings, translationModel, favorites, watchLater,
+                                        activePage.profile != null -> CreatorProfileScreen(activePage.profile, settings, translationModel, favorites, watchLater,
                                             onBack = closeCreator, onOpen = openVideo,
                                             onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
                                             follow = follow, onToggleFollow = model::toggleFollow,
                                             onRefreshFollow = model::refreshFollow, onLogin = openAccountLogin,
-                                            isSelf = profileIsSelf)
-                                        searching || destination == Destination.Home -> {
+                                            isSelf = activePage.profileIsSelf)
+                                        activePage.searching || activePage.destination == Destination.Home -> {
                                             Column(Modifier.fillMaxSize()) {
-                                            androidx.compose.animation.AnimatedVisibility(visible = !searching) {
-                                                HomeHeader(homeLive,
+                                            androidx.compose.animation.AnimatedVisibility(visible = !activePage.searching) {
+                                                HomeHeader(activePage.homeLive,
                                                     onVideo = { translationModel.cancelPending(); homeLive = false },
                                                     onLive = { translationModel.cancelPending(); homeLive = true },
                                                     onAccount = { showAccountSheet = true }, avatarUrl = account.profile?.avatarUrl)
                                             }
                                             AnimatedContent(
-                                                targetState = !searching && homeLive,
+                                                targetState = !activePage.searching && activePage.homeLive,
                                                 transitionSpec = { fadeIn(pageEffectsSpec) togetherWith fadeOut(pageEffectsSpec) },
                                                 label = "homeFeedModeTransition",
                                             ) { showLive ->
@@ -692,27 +706,27 @@ fun NicoApp(
                                                     onSearch = searchLive, onOpen = openLive)
                                                 else
                                                 FeedScreen(
-                                                    searchMode = searching, feed = if (searching) searchFeed else homeFeed,
+                                                    searchMode = activePage.searching, feed = if (activePage.searching) searchFeed else homeFeed,
                                                     favorites = favorites, onSearch = searchVideo,
                                                     onSearchAll = searchVideoAll,
                                                     onCategory = model::selectSearchCategory,
                                                     onSort = model::selectSearchSort,
-                                                    onRefresh = if (searching) model::refreshSearch else model::refresh,
-                                                    onLoadMore = if (searching) model::loadMoreSearch else model::loadMore,
+                                                    onRefresh = if (activePage.searching) model::refreshSearch else model::refresh,
+                                                    onLoadMore = if (activePage.searching) model::loadMoreSearch else model::loadMore,
                                                     onOpen = openVideo, onSave = model::toggleFavorite,
                                                     onGoSearch = { searching = true },
                                                     settings = settings, translationModel = translationModel,
                                                     watchLater = watchLater, onQueue = model::toggleWatchLater,
                                                     searches = searchHistory, onClearSearches = model::clearSearchHistory,
-                                                    gridState = if (searching) searchGrid else homeGrid,
+                                                    gridState = if (activePage.searching) searchGrid else homeGrid,
                                                     onBack = { searching = false },
                                                     genres = genres, onRetryGenres = model::refreshGenres,
-                                                    recommendations = !searching,
+                                                    recommendations = !activePage.searching,
                                                 )
                                             }
                                             }
                                         }
-                                        destination == Destination.My && myPage == MyPage.Settings -> SettingsScreen(
+                                        activePage.destination == Destination.My && activePage.myPage == MyPage.Settings -> SettingsScreen(
                                             settings = settings,
                                             onTheme = model::setThemeMode,
                                             onDynamic = model::setDynamicColor,
@@ -720,20 +734,18 @@ fun NicoApp(
                                             onTranslateComments = model::setTranslateComments,
                                             onTranslateOutgoingToJapanese = model::setTranslateOutgoingToJapanese,
                                             onCompact = model::setCompactCards,
-                                            onTranslationApi = model::setTranslationApi,
-                                            onTestTranslationApi = translationModel::testApiConnection,
                                             onClearTranslations = translationModel::clearCache,
                                             clearingTranslations = clearingTranslations,
                                             onBack = { myPage = MyPage.Account },
                                         )
-                                        destination == Destination.My && myPage == MyPage.History -> WatchHistoryScreen(
+                                        activePage.destination == Destination.My && activePage.myPage == MyPage.History -> WatchHistoryScreen(
                                             state = watchHistory, account = account, settings = settings,
                                             translationModel = translationModel, favorites = favorites, watchLater = watchLater,
                                             onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
                                             onRefresh = model::refreshWatchHistory, onLoadMore = model::loadMoreWatchHistory,
                                             onOpen = openVideo, onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
                                         )
-                                        destination == Destination.My && myPage == MyPage.Notifications -> NotificationsScreen(
+                                        activePage.destination == Destination.My && activePage.myPage == MyPage.Notifications -> NotificationsScreen(
                                             state = notifications, account = account, notificationsAllowed = notificationsAllowed,
                                             autoTranslate = settings.autoTranslate, translationModel = translationModel,
                                             onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
@@ -741,7 +753,7 @@ fun NicoApp(
                                             onMarkRead = model::markNotificationRead,
                                             onOpenTarget = openNotification, onRequestPermission = requestNotificationPermission,
                                         )
-                                        destination == Destination.My && myPage == MyPage.Social -> SocialRelationsScreen(
+                                        activePage.destination == Destination.My && activePage.myPage == MyPage.Social -> SocialRelationsScreen(
                                             state = socialRelations,
                                             account = account,
                                             onBack = { myPage = MyPage.Account },
@@ -757,8 +769,8 @@ fun NicoApp(
                                             onOpenCreator = openCreator,
                                             onDismissActionError = model::dismissSocialActionError,
                                         )
-                                        destination == Destination.My && myPage != MyPage.Account -> AccountLibraryScreen(
-                                            kind = myPage.name, state = remoteLibrary,
+                                        activePage.destination == Destination.My && activePage.myPage != MyPage.Account -> AccountLibraryScreen(
+                                            kind = activePage.myPage.name, state = activePage.remoteLibrary,
                                             account = account, settings = settings, translationModel = translationModel,
                                             favorites = favorites, watchLater = watchLater,
                                             onBack = { myPage = MyPage.Account }, onLogin = openAccountLogin,
@@ -767,7 +779,7 @@ fun NicoApp(
                                             onSave = model::toggleFavorite, onQueue = model::toggleWatchLater,
                                             onDeleteList = model::deleteFavoriteList,
                                         )
-                                        destination == Destination.My -> MyAccountScreen(account, accountSocial,
+                                        activePage.destination == Destination.My -> MyAccountScreen(account, accountSocial,
                                             onLogin = openAccountLogin, onLogout = model::logout,
                                             onRefreshSocial = model::refreshAccountSocial,
                                             onOpenProfile = openSelfProfile,
@@ -778,9 +790,9 @@ fun NicoApp(
                                             onFavorites = { myPage = MyPage.Favorites },
                                             onWatchLater = { myPage = MyPage.WatchLater },
                                             onSettings = { myPage = MyPage.Settings }, hasUnread = notifications.hasUnread == true)
-                                        destination == Destination.Ranking -> RankingScreen(model, settings, translationModel, favorites, watchLater, openVideo,
+                                        activePage.destination == Destination.Ranking -> RankingScreen(model, settings, translationModel, favorites, watchLater, openVideo,
                                             onSearch = { searching = true })
-                                        destination == Destination.Activity -> ActivityScreen(model, settings, translationModel, favorites, watchLater, openVideo,
+                                        activePage.destination == Destination.Activity -> ActivityScreen(model, settings, translationModel, favorites, watchLater, openVideo,
                                             onOpenLive = openLive,
                                             onLogin = openAccountLogin, onSearch = { searching = true }, onOpenCreator = openCreator)
 
@@ -832,6 +844,12 @@ fun NicoApp(
                         onToggleFollow = model::toggleFollow, onRefreshFollow = model::refreshFollow,
                         onLogin = openAccountLogin,
                         onOpenCreator = openCreator,
+                        onVideoMetadata = { updated ->
+                            val current = selectedVideo?.let { Json.decodeFromString<Video>(it) }
+                            if (current != null && current.id == updated.id && !current.isLive) {
+                                selectedVideo = Json.encodeToString(updated)
+                            }
+                        },
                         onLiveMetadata = { updated ->
                             val current = selectedVideo?.let { Json.decodeFromString<Video>(it) }
                             if (current != null && current.id == updated.id && current.isLive) {

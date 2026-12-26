@@ -1,7 +1,6 @@
 package io.ericlee.niconeko.data.creator
 
 import io.ericlee.niconeko.data.Creator
-import io.ericlee.niconeko.data.CreatorType
 import io.ericlee.niconeko.data.Video
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,9 +18,8 @@ data class CreatorProfileState(
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val error: String? = null,
-    val totalCount: Int = 0,
+    val totalCount: Int? = null,
     val hasMore: Boolean = false,
-    val unsupported: Boolean = false,
 )
 
 class CreatorProfileController(
@@ -36,14 +34,34 @@ class CreatorProfileController(
     private var generation = 0L
     private var profileGeneration = 0L
     private var nextPage: Int? = null
+    private var initialized = false
+    private var resumeProfile = false
+    private var resumeVideos = false
+    private var resumeMore = false
+
+    fun pause() {
+        resumeProfile = mutableState.value.profileLoading
+        resumeVideos = mutableState.value.loading
+        resumeMore = mutableState.value.loadingMore
+        cancel()
+    }
+
+    fun resume() {
+        val profile = resumeProfile
+        val videos = resumeVideos
+        val more = resumeMore
+        resumeProfile = false; resumeVideos = false; resumeMore = false
+        if (!initialized || videos) refresh()
+        else {
+            if (profile) retryProfile()
+            if (more) loadMore()
+        }
+    }
 
     fun refresh() {
+        initialized = true
         cancel()
         nextPage = null
-        if (creator.type != CreatorType.User) {
-            mutableState.value = CreatorProfileState(profile = CreatorProfile(creator), unsupported = true)
-            return
-        }
         mutableState.update { it.copy(loading = true, loadingMore = false, error = null, hasMore = false) }
         retryProfile()
         val current = generation
@@ -51,7 +69,6 @@ class CreatorProfileController(
     }
 
     fun retryProfile() {
-        if (creator.type != CreatorType.User) return
         profileJob?.cancel()
         val profileRequest = ++profileGeneration
         mutableState.update { it.copy(profileLoading = true, profileError = null) }

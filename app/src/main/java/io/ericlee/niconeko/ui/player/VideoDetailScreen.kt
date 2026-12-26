@@ -89,14 +89,15 @@ fun VideoDetailScreen(
     actionState: VideoActionState? = null,
     onToggleLike: () -> Unit = {},
     onRefreshActions: () -> Unit = {},
+    onVideoMetadata: (Video) -> Unit = {},
     onLiveMetadata: (Video) -> Unit = {},
     onLiveEnded: () -> Unit = {},
     onOpenVideo: (Video) -> Unit = {},
     onOpenDeepLink: (DeepLinkTarget) -> Unit = {},
 ) {
     val context = LocalContext.current
-    var liveInfo by remember(video.id) { mutableStateOf(video) }
-    val displayVideo = if (video.isLive) liveInfo else video
+    var videoInfo by remember(video.id) { mutableStateOf(video) }
+    val displayVideo = videoInfo
     val inPictureInPicture = rememberPictureInPictureMode()
     val screenController = remember(video.id) { PlayerScreenController() }
     val fullscreen by screenController.fullscreen.collectAsState()
@@ -199,12 +200,17 @@ fun VideoDetailScreen(
                         onPortraitVideoChanged = { portraitVideo = it },
                         sessionCookie = sessionCookie,
                         onLogin = onLogin,
+                        onVideoMetadata = { details ->
+                            val updated = details.applyTo(videoInfo)
+                            videoInfo = updated
+                            onVideoMetadata(updated)
+                        },
                         onLiveMetadata = { title, descriptionText, provider, liveCreator ->
-                            val updated = liveInfo.copy(title = title.ifBlank { liveInfo.title },
-                                description = descriptionText.ifBlank { liveInfo.description },
-                                author = provider.ifBlank { liveInfo.author },
-                                creator = liveCreator?.takeIf(Creator::isValid) ?: liveInfo.creator)
-                            liveInfo = updated
+                            val updated = videoInfo.copy(title = title.ifBlank { videoInfo.title },
+                                description = descriptionText.ifBlank { videoInfo.description },
+                                author = provider.ifBlank { videoInfo.author },
+                                creator = liveCreator?.takeIf(Creator::isValid) ?: videoInfo.creator)
+                            videoInfo = updated
                             onLiveMetadata(updated)
                         },
                         onLiveEnded = onLiveEnded,
@@ -228,8 +234,6 @@ fun VideoDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     item(key = "author") {
-                        if (video.isLive) Text("直播", color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelMedium)
                         CreatorPanel(displayVideo, creator, follow, onToggleFollow, onRefreshFollow, onLogin, onOpenCreator)
                     }
                     item(key = "title") {
@@ -281,7 +285,7 @@ fun VideoDetailScreen(
                         )
                     }
                     if (!video.isLive) item(key = "actions") {
-                        val busy = actionState?.loading == true || actionState?.updating == true
+                        val busy = actionState?.updating == true
                         val liked = actionState?.liked == true
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             DetailAction(if (liked) "已点赞" else "点赞", onToggleLike,
@@ -311,7 +315,7 @@ fun VideoDetailScreen(
                                 Icon(Icons.Default.Share, null, modifier = Modifier.size(20.dp))
                             }
                         }
-                        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (busy || actionState?.loading == true) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (actionState?.error != null) {
                             Text(actionState.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = if (actionState.requiresLogin) onLogin else onRefreshActions) {

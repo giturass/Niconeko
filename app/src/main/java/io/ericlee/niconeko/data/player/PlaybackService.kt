@@ -221,12 +221,16 @@ internal class PlaybackSession(
 ) {
     val videoId = video.id
     val isLive = video.isLive
+    private val mutableVideoDetails = MutableStateFlow<VideoDetails?>(null)
+    val videoDetails = mutableVideoDetails.asStateFlow()
+    private fun publishVideoDetails(details: VideoDetails) { if (!closed) mutableVideoDetails.value = details.withFallback(mutableVideoDetails.value) }
     private var liveRepository = if (isLive) LivePlaybackRepository(sessionCookie = cookie) else null
-    var repository: PlaybackRepository = liveRepository?.let(::LivePlaybackAdapter) ?: GuestPlaybackRepository(sessionCookie = cookie)
+    var repository: PlaybackRepository = liveRepository?.let(::LivePlaybackAdapter) ?: GuestPlaybackRepository(sessionCookie = cookie, onMetadata = ::publishVideoDetails)
         private set
     private val preferences = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
-    private val positionStore = PlaybackPositionStore(preferences)
+    private val positionStore = PlaybackPositionStore.shared(preferences)
     private val vodRecovery = if (!isLive) VodPlaybackRecovery(SystemClock::elapsedRealtime) else null
+    private val vodRecoveryState = VodRecoveryState()
     private var vodRecoverJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableLoadState = MutableStateFlow(PlaybackLoadState())
@@ -345,6 +349,9 @@ internal class PlaybackSession(
                     }
                 }
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { savePosition() }
+                override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                    if (!isLive && reason == Player.DISCONTINUITY_REASON_SEEK) vodRecoveryState.onSeek(newPosition.positionMs)
+                }
                 override fun onPlaybackStateChanged(playbackState: Int) { savePosition() }
             })
         }
@@ -384,15 +391,13 @@ internal class PlaybackSession(
     /** Silently re-authorizes an expired VOD HLS session and resumes from the last playback position. */
     private fun recoverVodPlayback() {
         if (closed || isLive) return
-        val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
-            .takeIf { it > 0L } ?: positionStore.get(videoId)
-        val shouldPlay = player.playWhenReady
         vodRecoverJob?.cancel()
+        val recoveryRequest = vodRecoveryState.begin(player.currentPosition, positionStore.get(videoId))
         mutableLoadState.value = mutableLoadState.value.copy(error = null, reconnecting = true)
         onAuthorizationStarted()
         vodRecoverJob = scope.launch {
             val previousRepository = repository
-            val nextRepository = GuestPlaybackRepository(sessionCookie = cookie)
+            val nextRepository = GuestPlaybackRepository(sessionCookie = cookie, onMetadata = ::publishVideoDetails)
             try {
                 val source = nextRepository.resolve(videoId)
                 ensureActive()
@@ -406,8 +411,9 @@ internal class PlaybackSession(
                 val mediaSource = HlsMediaSource.Factory(mediaDataSourceFactory(nextRepository.client))
                     .setAllowChunklessPreparation(true)
                     .createMediaSource(mediaItem(source))
-                player.setMediaSource(mediaSource, resumePositionMs)
-                player.playWhenReady = shouldPlay
+                val resume = vodRecoveryState.complete(recoveryRequest, player.playWhenReady) ?: throw CancellationException()
+                player.setMediaSource(mediaSource, resume.positionMs)
+                player.playWhenReady = resume.playWhenReady
                 onAuthorizationFinished(true)
                 player.prepare()
             } catch (cancelled: CancellationException) {
@@ -421,6 +427,8 @@ internal class PlaybackSession(
                     else "播放授权已过期且自动刷新失败，请点击重试。",
                     reconnecting = false,
                 )
+            } finally {
+                vodRecoveryState.cancel(recoveryRequest)
             }
         }
     }

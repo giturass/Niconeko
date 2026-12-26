@@ -116,3 +116,10 @@ dependencies {
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    maxParallelForks = 1
+    minHeapSize = "32m"
+    maxHeapSize = "192m"
+    jvmArgs("-XX:ActiveProcessorCount=1", "-XX:+UseSerialGC")
+}

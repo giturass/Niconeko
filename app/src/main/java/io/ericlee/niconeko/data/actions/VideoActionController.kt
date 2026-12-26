@@ -51,6 +51,7 @@ class VideoActionController(
     private var generation = 0L
     private var favoritesRevision = 0L
     private var job: Job? = null
+    private var readJob: Job? = null
     private var favoriteOnlyJob = false
 
     fun accountChanged(revision: Long, authenticated: Boolean) {
@@ -73,14 +74,14 @@ class VideoActionController(
     }
 
     fun refresh(video: Video) {
-        if (job?.isActive == true) return
+        if (job?.isActive == true || readJob?.isActive == true) return
         if (!authenticated) {
             put(VideoActionState(video, requiresLogin = true))
             return
         }
         val operation = ++generation
         put(VideoActionState(video, loading = true))
-        job = scope.launch {
+        readJob = scope.launch {
             try {
                 coroutineScope {
                     launch { readStatus(video, operation, "点赞") { source.statusLike(video.id) } }
@@ -89,7 +90,12 @@ class VideoActionController(
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { fail(video, operation, error, "视频操作状态加载失败，请重试。", notify = false) }
-            finally { finish(video.id, operation) }
+            finally {
+                if (operation == generation) {
+                    readJob = null
+                    state.value[video.id]?.let { put(it.copy(loading = false)) }
+                }
+            }
         }
     }
 
@@ -98,8 +104,9 @@ class VideoActionController(
 
     private fun toggle(video: Video, like: Boolean) {
         if (!requireLogin() || job?.isActive == true) return
+        readJob?.cancel(); readJob = null
         val operation = ++generation
-        val current = state.value[video.id] ?: VideoActionState(video)
+        val current = (state.value[video.id] ?: VideoActionState(video)).copy(loading = false)
         put(current.copy(updating = true, error = null))
         job = scope.launch {
             var attemptedWrite = false
@@ -139,6 +146,7 @@ class VideoActionController(
     }
 
     private fun loadFavorites(video: Video) {
+        readJob?.cancel(); readJob = null
         val operation = ++generation
         job = scope.launch {
             try {
@@ -271,7 +279,7 @@ class VideoActionController(
     fun invalidateFavorites() {
         invalidateFavoriteCache()
         val video = selected ?: return
-        if (!authenticated || job?.isActive == true) return
+        if (!authenticated || job?.isActive == true || readJob?.isActive == true) return
         val operation = ++generation
         favoriteOnlyJob = true
         put((state.value[video.id] ?: VideoActionState(video)).copy(loading = true))
@@ -341,6 +349,8 @@ class VideoActionController(
         if (state.value.values.any { it.updating } || favoriteDialog.value?.updating == true) onChanged()
         job?.cancel()
         job = null
+        readJob?.cancel()
+        readJob = null
         mutableState.value = state.value.mapValues { (_, value) ->
             if (value.loading || value.updating) {
                 if (onlyFavorite) value.copy(favorite = null, loading = false, updating = false)

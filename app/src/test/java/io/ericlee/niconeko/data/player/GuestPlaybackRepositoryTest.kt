@@ -16,6 +16,51 @@ import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 class GuestPlaybackRepositoryTest {
+    @Test fun metadataIsPublishedEvenWhenVideoCannotBePlayed() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"meta":{"status":200},"data":{"video":{"id":"sm9","title":"真实标题","description":"完整简介"},
+                "tag":{"items":[{"name":"真实标签"}]}}}"""))
+            var details: VideoDetails? = null
+            val repository = GuestPlaybackRepository(server.url("/"), server.url("/"), onMetadata = { details = it })
+            assertTrue(runCatching { repository.resolve("sm9") }.exceptionOrNull() is PlaybackUnavailable)
+            assertEquals("真实标题", details!!.title)
+            assertEquals(listOf("真实标签"), details!!.tags)
+            assertEquals(1, server.requestCount)
+            repository.close(); repository.awaitClosed()
+        }
+    }
+
+    @Test fun restrictedHttpResponseStillPublishesAvailableDetailMetadata() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(403).setBody("""{"meta":{"status":403},"data":{"video":{"id":"sm9","title":"可读取资料"},
+                "tag":{"items":[{"name":"保留标签"}]}}}"""))
+            var details: VideoDetails? = null
+            val repository = GuestPlaybackRepository(server.url("/"), server.url("/"), onMetadata = { details = it })
+            assertTrue(runCatching { repository.resolve("sm9") }.exceptionOrNull() is PlaybackUnavailable)
+            assertEquals(listOf("保留标签"), details!!.tags)
+            assertEquals(1, server.requestCount)
+            repository.close(); repository.awaitClosed()
+        }
+    }
+
+    @Test fun numericChannelVideoUsesCanonicalIdForAuthorizationAndPublishesItsTags() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"meta":{"status":200},"data":{
+                "video":{"id":"so45005125","title":"频道投稿"},"client":{"watchId":"so45005125","watchTrackId":"track"},
+                "tag":{"items":[{"name":"频道标签"}]},"media":{"domand":{"accessRightKey":"key",
+                "videos":[{"id":"video-h264-1080p","height":1080,"isAvailable":true}],
+                "audios":[{"id":"audio-aac-128kbps","isAvailable":true}]}}}}"""))
+            server.enqueue(MockResponse().setBody("""{"meta":{"status":200},"data":{"contentUrl":"https://delivery.domand.nicovideo.jp/master.m3u8"}}"""))
+            var details: VideoDetails? = null
+            val repository = GuestPlaybackRepository(server.url("/"), server.url("/"), onMetadata = { details = it })
+            repository.resolve("1747756024")
+            server.takeRequest()
+            assertEquals("/v1/watch/so45005125/access-rights/hls", server.takeRequest().requestUrl!!.encodedPath)
+            assertEquals(listOf("频道标签"), details!!.tags)
+            repository.close(); repository.awaitClosed()
+        }
+    }
+
     @Test fun closedPlaybackRejectsNewRequestsAndClearsCredentialsBeforeCleanupCompletes() = runBlocking {
         MockWebServer().use { server ->
             val repository = GuestPlaybackRepository(server.url("/"), server.url("/"), "user_session_test")

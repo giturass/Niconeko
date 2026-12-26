@@ -135,17 +135,46 @@ class CreatorProfileControllerTest {
         assertEquals("New name", controller.state.value.profile!!.creator.name)
     }
 
-    @Test fun `channel displays known identity without requesting user posts`() = runTest {
-        val source = object : FakeSource() {
-            override suspend fun profile(creator: Creator): CreatorProfile = error("User endpoint should not run")
-            override suspend fun videos(creator: Creator, page: Int, pageSize: Int): CreatorVideosPage = error("User endpoint should not run")
-        }
+    @Test fun `channel requests its profile and real posts instead of an unsupported state`() = runTest {
         val channel = creator.copy(type = CreatorType.Channel)
+        val source = object : FakeSource() {
+            override suspend fun profile(creator: Creator): CreatorProfile {
+                assertEquals(channel, creator)
+                return CreatorProfile(channel.copy(name = "频道名称"))
+            }
+            override suspend fun videos(creator: Creator, page: Int, pageSize: Int): CreatorVideosPage {
+                assertEquals(channel, creator)
+                return CreatorVideosPage(listOf(first.copy(creator = channel)), null, null)
+            }
+        }
         val controller = CreatorProfileController(channel, this, source)
         controller.refresh(); advanceUntilIdle()
-        assertEquals(channel, controller.state.value.profile!!.creator)
-        assertTrue(controller.state.value.unsupported)
+        assertEquals("频道名称", controller.state.value.profile!!.creator.name)
+        assertEquals(listOf(first.id), controller.state.value.videos.map { it.id })
         assertFalse(controller.state.value.loading)
+        assertNull(controller.state.value.error)
+    }
+
+    @Test fun `background pause resumes the interrupted page without discarding loaded posts`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var requests = 0
+        val source = object : FakeSource() {
+            override suspend fun videos(creator: Creator, page: Int, pageSize: Int): CreatorVideosPage {
+                if (page == 1) return CreatorVideosPage(listOf(first), 2, 2)
+                requests++
+                if (requests == 1) gate.await()
+                return CreatorVideosPage(listOf(second), 2, null)
+            }
+        }
+        val controller = CreatorProfileController(creator, backgroundScope, source)
+        controller.resume(); runCurrent()
+        controller.loadMore(); runCurrent()
+        controller.pause()
+        assertEquals(listOf(first), controller.state.value.videos)
+        controller.resume(); runCurrent()
+        assertEquals(listOf(first, second), controller.state.value.videos)
+        assertEquals(2, requests)
+        controller.cancel()
     }
 
     private open class FakeSource : CreatorProfileSource {

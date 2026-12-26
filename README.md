@@ -14,8 +14,8 @@
 - **浏览与发现**：支持首页推荐（游客近 7 天热门 / 登录后官方推荐）、官方分区目录、排行榜（分区与小时/日/周/月/总榜）、关注动态、直播发现与全站关键词搜索。
 - **原生播放**：基于 Media3 的原生 HLS 播放，支持自适应画质上限、0.25×–2× 倍速、双击快进退/暂停、长按 2 倍速、亮度/音量/进度手势、屏幕锁定、画面比例、定时暂停、单曲循环、横竖屏全屏、小窗、画中画与后台播放。
 - **弹幕与评论**：原生 Canvas 渲染视频与直播弹幕，支持透明度、字号、密度、显示区域与关键词屏蔽；支持查看评论列表、点击时间跳转、评论微笑（Nicoru）与发送弹幕/评论。
-- **中文翻译**：接入 Bilibili Index-Translate（支持在设置中配置自定义 OpenAI 兼容翻译 API），支持视频标题/简介/标签自动翻译、弹幕与评论批量翻译，以及发送评论前自动转为日语。
-- **官方账号功能**：通过 Niconico 官方登录页登录，支持多账号加密保存与切换，支持点赞、收藏夹管理、稍后再看、观看记录、UP 主主页与关注、官方消息通知及后台未读提醒。
+- **中文翻译**：接入 Bilibili Index-Translate，支持视频标题/简介/标签自动翻译、弹幕与评论批量翻译，以及发送评论前自动转为日语。
+- **官方账号功能**：通过 Niconico 官方登录页登录，支持多账号加密保存与切换，支持点赞、收藏夹管理、稍后再看、观看记录、UP 主及频道主页、公开投稿与关注、官方消息通知及后台未读提醒。
 - **外观**：Material 3 Expressive、浅色/深色/跟随系统、Android 12+ 动态取色，以及自适应平板/横屏布局。
 
 > 免登录仅适用于 Niconico 允许访客观看的内容；会员、购买、年龄或地区限制均以服务端实际权限为准。
@@ -26,6 +26,18 @@
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
+```
+
+Termux 中逐项执行，限制内存并将输出保存到日志：
+
+```sh
+for check_task in testDebugUnitTest assembleDebug lintDebug; do
+  ./gradlew --no-daemon --max-workers=1 --no-parallel --console=plain \
+    -Dorg.gradle.jvmargs='-Xmx512m -XX:MaxMetaspaceSize=320m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -Dfile.encoding=UTF-8' \
+    -Pkotlin.compiler.execution.strategy=in-process \
+    -Pandroid.experimental.runLintInProcess=true "$check_task" \
+    > "${TMPDIR:-/tmp}/niconeko-${check_task}.log" 2>&1 || break
+done
 ```
 
 本地构建签名 Release APK：

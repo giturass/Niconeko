@@ -1,6 +1,7 @@
 package io.ericlee.niconeko.data.translation
 
 import java.net.SocketTimeoutException
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -23,7 +24,6 @@ class TranslationCoordinator(
     private val translateBatch: (suspend (List<String>) -> Map<String, String>)? = null,
     private val peekMemory: (String) -> String? = { null },
     private val clearBackingCache: suspend () -> Unit = {},
-    private val isCustomEndpoint: () -> Boolean = { false },
     private val maxEntries: Int = 1024,
     private val maxPending: Int = 128,
     private val maxBatchSize: Int = TranslationRepository.MAX_BATCH_ITEMS,
@@ -33,6 +33,8 @@ class TranslationCoordinator(
 ) {
     private val states = LinkedHashMap<String, TranslationState>(32, 0.75f, true)
     private val flows = HashMap<String, MutableStateFlow<TranslationState?>>()
+    private val retainedFlows = HashMap<String, WeakReference<MutableStateFlow<TranslationState?>>>()
+    private fun flowFor(text: String): MutableStateFlow<TranslationState?>? = flows[text] ?: retainedFlows[text]?.get()
     private val mutableClearingCache = MutableStateFlow(false)
     val clearingCache: StateFlow<Boolean> = mutableClearingCache.asStateFlow()
     private val mutableRevision = MutableStateFlow(0L)
@@ -47,17 +49,43 @@ class TranslationCoordinator(
     private var worker: Job? = null
     private var cacheClearJob: Job? = null
     private var generation = 0
+    private var foreground = true
+    private val pausedRequests = LinkedHashMap<String, Boolean>()
+
+    private fun rememberPaused(text: String, priority: Boolean) {
+        if (text.isNotBlank() && (text in pausedRequests || pausedRequests.size < maxPending)) {
+            pausedRequests[text] = priority || pausedRequests[text] == true
+        }
+    }
+
+    fun setForeground(active: Boolean) {
+        if (foreground == active) return
+        foreground = active
+        if (!active) {
+            priorityPending.forEach { rememberPaused(it, true) }
+            pending.forEach { rememberPaused(it, false) }
+            commentListPending.forEach { rememberPaused(it, false) }
+            activeTexts.forEach { rememberPaused(it, true) }
+            cancelWork()
+        } else {
+            val interrupted = pausedRequests.toMap()
+            pausedRequests.clear()
+            interrupted.forEach { (text, priority) -> translate(text, priority) }
+        }
+    }
+
+    fun cancelPending() { pausedRequests.clear(); cancelWork() }
 
     fun stateFor(text: String): StateFlow<TranslationState?> {
         if (text.isBlank()) return BLANK_STATE
-        val existing = flows[text]
+        val existing = flowFor(text)
         if (existing != null) {
-            if (existing.value == null) {
-                val cached = states[text] ?: peekMemory(text)?.let {
-                    TranslationState(translated = it).also { resolved -> putState(text, resolved) }
-                }
-                if (cached != null) existing.value = cached
+            flows[text] = existing
+            val cached = states[text] ?: peekMemory(text)?.let {
+                TranslationState(translated = it).also { resolved -> putState(text, resolved) }
             }
+            existing.value = cached
+            if (flows.size > maxEntries * 2 || retainedFlows.size > maxEntries * 2) pruneUnsubscribedFlows(protectedText = text)
             return existing.asStateFlow()
         }
         val initial = states[text] ?: peekMemory(text)?.let {
@@ -65,11 +93,13 @@ class TranslationCoordinator(
         }
         val created = MutableStateFlow(initial)
         flows[text] = created
-        if (flows.size > maxEntries * 2) pruneUnsubscribedFlows()
+        retainedFlows[text] = WeakReference(created)
+        if (flows.size > maxEntries * 2 || retainedFlows.size > maxEntries * 2) pruneUnsubscribedFlows(protectedText = text)
         return created.asStateFlow()
     }
 
     fun translate(text: String, priority: Boolean = false) {
+        if (!foreground) { rememberPaused(text, priority); return }
         if (text.isBlank()) return
         val state = states[text]
         if (state != null) {
@@ -87,6 +117,7 @@ class TranslationCoordinator(
 
     /** Enqueue a visible comment list item to be translated together in a single batch request. */
     fun translateComment(text: String) {
+        if (!foreground) { rememberPaused(text, false); return }
         if (text.isBlank()) return
         if (states[text] != null || text in activeTexts) return
         peekMemory(text)?.let { cached ->
@@ -113,6 +144,7 @@ class TranslationCoordinator(
      * already scrolled past are dropped immediately instead of wasting network requests.
      */
     fun updateDanmakuBatch(texts: List<String>) {
+        if (!foreground) return
         danmakuPending.clear()
         if (texts.isEmpty()) return
         val now = nowMs()
@@ -142,7 +174,7 @@ class TranslationCoordinator(
     }
 
     /** Used when opening details or disabling automatic translation; successful cache is retained. */
-    fun cancelPending() {
+    private fun cancelWork() {
         generation++
         worker?.cancel()
         worker = null
@@ -156,22 +188,7 @@ class TranslationCoordinator(
             val entry = iterator.next()
             if (entry.value.loading) {
                 iterator.remove()
-                flows[entry.key]?.value = null
-            }
-        }
-        pruneUnsubscribedFlows()
-    }
-
-    /** Cancel in-flight work and clear previous error states when API settings change. */
-    fun onConfigChanged() {
-        cancelPending()
-        danmakuCooldownUntil.clear()
-        val iterator = states.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (entry.value.error != null) {
-                iterator.remove()
-                flows[entry.key]?.value = null
+                flowFor(entry.key)?.value = null
             }
         }
         pruneUnsubscribedFlows()
@@ -182,7 +199,7 @@ class TranslationCoordinator(
         cancelPending()
         danmakuCooldownUntil.clear()
         states.clear()
-        flows.values.forEach { it.value = null }
+        retainedFlows.values.forEach { it.get()?.value = null }
         pruneUnsubscribedFlows()
         mutableRevision.value += 1
         mutableClearingCache.value = true
@@ -355,7 +372,7 @@ class TranslationCoordinator(
                         resolvedAny = true
                     } else if (reportErrors && states[item]?.loading == true) {
                         states.remove(item)
-                        flows[item]?.value = null
+                        flowFor(item)?.value = null
                     } else if (!reportErrors) {
                         markDanmakuCooldown(item)
                     }
@@ -381,12 +398,12 @@ class TranslationCoordinator(
     private fun errorMessage(error: Exception): String = when (error) {
         is TranslationException -> error.message ?: "翻译失败，请重试。"
         is SocketTimeoutException -> "翻译请求超时，请重试。"
-        else -> if (isCustomEndpoint()) "无法连接自定义翻译服务，暂时显示原文。" else "无法连接 Bilibili 翻译服务，暂时显示原文。"
+        else -> "无法连接 Bilibili 翻译服务，暂时显示原文。"
     }
 
     private fun update(text: String, state: TranslationState) {
         putState(text, state)
-        flows[text]?.value = state
+        flowFor(text)?.value = state
     }
 
     private fun putState(text: String, state: TranslationState) {
@@ -401,13 +418,17 @@ class TranslationCoordinator(
         }
     }
 
-    private fun pruneUnsubscribedFlows() {
+    private fun pruneUnsubscribedFlows(protectedText: String? = null) {
         val iterator = flows.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            if (entry.value.subscriptionCount.value == 0 && entry.key !in states) {
+            if (entry.key != protectedText && entry.value.subscriptionCount.value == 0 && entry.key !in states) {
                 iterator.remove()
             }
+        }
+        val retained = retainedFlows.entries.iterator()
+        while (retained.hasNext()) {
+            if (retained.next().value.get() == null) retained.remove()
         }
     }
 

@@ -1,5 +1,7 @@
 package io.ericlee.niconeko.data.creator
 
+import io.ericlee.niconeko.data.readBoundedString
+
 import io.ericlee.niconeko.data.ClientIdentity
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
@@ -140,7 +142,7 @@ class CreatorRepository(
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
                         try {
-                            val root = try { Json.parseToJsonElement(it.body?.string().orEmpty()) as? JsonObject }
+                            val root = try { Json.parseToJsonElement(it.body?.readBoundedString().orEmpty()) as? JsonObject }
                             catch (_: kotlinx.serialization.SerializationException) { null }
                             // Restricted watch responses may still carry public creator metadata.
                             // Reading it does not grant playback rights or suppress the player's error.

@@ -102,13 +102,53 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         scope = viewModelScope,
         source = SocialRelationsRepository(accountRepository::sessionCookie),
         followSource = followRepository,
-        onFollowUpdated = ::onCreatorFollowUpdated,
+        onFollowUpdated = { creator, following -> followedLiveController.onFollowChanged(creator, following) },
         onChanged = ::onFollowChanged,
     )
     private var selectedCreator: Creator? = null
     val follow = followController.state
     private var accountJob: Job? = null
     private var activePage: AppPage = AppPage.None
+    private var browseForeground = true
+    private var resumeSearch = false
+    private var resumeSearchMore = false
+    private var resumeRanking = false
+    private var resumeRankingMore = false
+    private var resumeActivity = false
+    private var resumeActivityMore = false
+    private var resumeGenres = false
+
+    fun setBrowseForeground(active: Boolean) {
+        if (browseForeground == active) return
+        browseForeground = active
+        if (!active) {
+            resumeSearch = searchFeed.value.loading
+            resumeSearchMore = searchFeed.value.loadingMore
+            resumeRanking = ranking.value.loading
+            resumeRankingMore = ranking.value.loadingMore
+            resumeActivity = activities.value.loading
+            resumeActivityMore = activities.value.loadingMore
+            resumeGenres = genres.value.loading
+            searchController.cancel(); rankingController.cancel(); activityController.cancel()
+            genresJob?.cancel()
+            mutableGenres.value = mutableGenres.value.copy(loading = false)
+        } else {
+            when (activePage) {
+                AppPage.Search -> if (resumeSearchMore) searchController.loadMore()
+                    else if (resumeSearch || searchRequested && searchFeed.value.videos.isEmpty()) searchController.refresh()
+                AppPage.Ranking -> if (resumeRankingMore) rankingController.loadMore()
+                    else if (resumeRanking || ranking.value.videos.isEmpty()) rankingController.refresh()
+                AppPage.Activity -> if (account.value.hasSession) {
+                    if (resumeActivityMore) activityController.loadMore()
+                    else if (resumeActivity || activities.value.activities.isEmpty()) activityController.refresh()
+                }
+                else -> Unit
+            }
+            if (resumeGenres) refreshGenres()
+            resumeSearch = false; resumeSearchMore = false; resumeRanking = false; resumeRankingMore = false
+            resumeActivity = false; resumeActivityMore = false; resumeGenres = false
+        }
+    }
     private var homePaused = false
     private var searchRequested = false
     private val genresRepository = GenresRepository()
@@ -173,13 +213,13 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
                 liveController.accountChanged(snapshot.revision, snapshot.hasSession)
                 recommendationsController.accountChanged(snapshot.revision, snapshot.hasSession)
                 historyController.accountChanged(snapshot.revision, snapshot.hasSession)
-                if (activePage == AppPage.Home && !homePaused) {
+                if (browseForeground && activePage == AppPage.Home && !homePaused) {
                     recommendationsController.activate()
                 }
                 activityController.reset()
                 followedLiveController.accountChanged(snapshot.revision, snapshot.hasSession)
                 followController.select(selectedCreator, snapshot.revision, snapshot.hasSession)
-                if (activePage == AppPage.Activity && snapshot.hasSession) {
+                if (browseForeground && activePage == AppPage.Activity && snapshot.hasSession) {
                     activityController.refresh()
                     followedLiveController.refresh()
                 }
@@ -281,6 +321,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
             followedLiveController.cancel()
         }
         if (page != AppPage.Live) liveController.cancel()
+        if (!browseForeground) return
         when (page) {
             AppPage.Home -> {
                 homePaused = false
@@ -330,6 +371,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onCreatorFollowUpdated(creator: Creator, following: Boolean) {
+        socialRelationsController.onFollowChanged(creator, following)
         followedLiveController.onFollowChanged(creator, following)
     }
 
@@ -413,6 +455,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun selectLibraryList(id: String) = remoteLibraryController.selectList(id)
     fun refreshRemoteLibrary() = remoteLibraryController.refresh()
+    fun resumeRemoteLibrary() = remoteLibraryController.resume()
     fun loadMoreRemoteLibrary() = remoteLibraryController.loadMore()
     fun cancelRemoteLibrary() = remoteLibraryController.cancel()
     fun selectWatchHistory(active: Boolean) {
@@ -452,8 +495,6 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun setTranslateComments(enabled: Boolean) = preferences.setTranslateComments(enabled)
     fun setTranslateOutgoingToJapanese(enabled: Boolean) = preferences.setTranslateOutgoingToJapanese(enabled)
     fun setCompactCards(enabled: Boolean) = preferences.setCompactCards(enabled)
-    fun setTranslationApi(endpoint: String, apiKey: String, model: String = "") =
-        preferences.setTranslationApi(endpoint, apiKey, model)
 }
 
 data class GenresState(val items: List<VideoGenre> = emptyList(), val loading: Boolean = false, val error: String? = null)
