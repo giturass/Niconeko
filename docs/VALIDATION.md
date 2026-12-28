@@ -559,3 +559,12 @@ GitHub 的四项 Release 签名 Secret 名称已核对存在，Android 与 Relea
 ## 测试分支与远端 Release 构建（2026-12-10）
 
 按用户要求将播放器控制栏与评论相关修改提交到新分支 `test/player-comments-20261210` 并推送远端。现有 `Release APK` 工作流支持通过 workflow_dispatch 指定该分支，无需修改工作流；本分支最终保留原有 Android 与 Release 工作流配置。以该分支触发 `Release APK`，`create_release=false`，运行 Lint、单测、R8/资源压缩、签名 Release APK 打包与 apksigner 验签，上传 APK 与 SHA256SUMS，不创建版本标签或发布正式 GitHub Release。远端执行结果以对应提交的 Actions 运行和产物为准。
+
+
+## 视频二级搜索框与排行榜文字调整（2026-12-28）
+
+视频二级搜索框移除独立“搜索”提交按钮，将原框下的“关键词 / 标签”切换按钮移入框内右侧，继续使用原搜索方式状态与回调；键盘搜索、清空输入和返回操作保留。排行榜标题旁的“Niconico 官方榜单”徽标移除，保留“排行榜”标题与搜索入口。本轮仅修改界面布局，没有修改网络协议、分页或持久化，也未新增纯布局测试。
+
+在 Termux 中按单 agent、单 worker 串行执行 `testDebugUnitTest`、`lintDebug`、`assembleDebug`，使用 512 MB 堆、320 MB Metaspace、单处理器与 SerialGC，Kotlin 编译和 Lint 均为 in-process。三个任务全部成功：85 个套件、672 项单测通过，0 失败 / 错误 / 跳过；Lint 0 错误、30 条警告与 1 条提示；Debug APK 打包成功。日志分别为 Termux 临时目录中的 `niconeko-search-layout-tests.log`、`niconeko-search-layout-lint.log` 和 `niconeko-search-layout-assemble.log`；`git diff --check` 通过。
+
+APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。验证范围为源码编译、JVM 单测、静态检查和打包；未安装 APK 验收搜索框触摸、键盘或字体缩放布局，也未进行真机播放或接口复测。

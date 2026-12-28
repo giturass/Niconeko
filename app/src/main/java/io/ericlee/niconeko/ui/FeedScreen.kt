@@ -351,6 +351,8 @@ internal fun FeedScreen(
                         onValueChange = { query = it },
                         onFocusChange = { searchFocused = it },
                         hasResults = feed.query.isNotBlank(),
+                        scope = feed.scope,
+                        onScope = onScope,
                         focusRequester = searchFocusRequester,
                         onBack = {
                             focusManager.clearFocus()
@@ -400,17 +402,6 @@ internal fun FeedScreen(
                 if (suggestions.error != null) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         TextButton(onClick = { onSuggest(query) }) { Text("${suggestions.error} · 重试") }
-                    }
-                }
-            }
-
-            if (searchMode) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SearchScope.entries.forEach { scope ->
-                            GenrePill(text = scope.label, selected = feed.scope == scope,
-                                onClick = { onScope(scope) })
-                        }
                     }
                 }
             }
@@ -678,6 +669,8 @@ private fun InlineSearchBar(
     onValueChange: (String) -> Unit,
     onFocusChange: (Boolean) -> Unit,
     hasResults: Boolean,
+    scope: SearchScope,
+    onScope: (SearchScope) -> Unit,
     focusRequester: FocusRequester,
     onBack: () -> Unit,
     onClear: () -> Unit,
@@ -770,32 +763,12 @@ private fun InlineSearchBar(
                             )
                         }
                     }
-                    if (hasResults && !focused) {
-                        IconButton(
-                            onClick = onSubmit,
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            NicoIcon(
-                                symbol = NicoSymbol.Search,
-                                description = "执行搜索",
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    } else {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(onClick = onSubmit),
-                        ) {
-                            Text(
-                                text = "搜索",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SearchScope.entries.forEach { option ->
+                            GenrePill(
+                                text = option.label,
+                                selected = scope == option,
+                                onClick = { onScope(option) },
                             )
                         }
                     }
