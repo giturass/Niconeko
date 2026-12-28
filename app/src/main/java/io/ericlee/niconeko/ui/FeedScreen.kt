@@ -79,8 +79,8 @@ import io.ericlee.niconeko.data.AppSettings
 import io.ericlee.niconeko.data.FeedState
 import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.VideoSort
-import io.ericlee.niconeko.data.queryForTopic
-import io.ericlee.niconeko.data.suggestedSearchTopics
+import io.ericlee.niconeko.data.SearchScope
+import io.ericlee.niconeko.data.SearchSuggestionState
 import io.ericlee.niconeko.ui.components.AutoLoadMoreEffect
 import io.ericlee.niconeko.ui.components.EmptyPanel
 import io.ericlee.niconeko.ui.components.NicoIcon
@@ -267,7 +267,10 @@ internal fun FeedScreen(
     onOpen: (Video) -> Unit,
     onSave: (Video) -> Unit,
     onGoSearch: () -> Unit,
-    onSearchAll: (String) -> Unit,
+    suggestions: SearchSuggestionState,
+    onSuggest: (String) -> Unit,
+    onSuggestion: (String) -> Unit,
+    onScope: (SearchScope) -> Unit,
     settings: AppSettings,
     translationModel: TranslationViewModel,
     watchLater: List<Video>,
@@ -282,6 +285,10 @@ internal fun FeedScreen(
 ) {
     var query by rememberSaveable { mutableStateOf(feed.query) }
     var sortMenu by remember { mutableStateOf(false) }
+    var searchFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(searchMode, query, searchFocused) {
+        if (searchMode) onSuggest(if (searchFocused) query else "")
+    }
     val focusManager = LocalFocusManager.current
     val searchFocusRequester = remember { FocusRequester() }
     var previousSelection by rememberSaveable {
@@ -342,6 +349,7 @@ internal fun FeedScreen(
                     InlineSearchBar(
                         value = query,
                         onValueChange = { query = it },
+                        onFocusChange = { searchFocused = it },
                         hasResults = feed.query.isNotBlank(),
                         focusRequester = searchFocusRequester,
                         onBack = {
@@ -363,7 +371,51 @@ internal fun FeedScreen(
                 }
             }
 
-            if (showingSearchDiscovery) {
+            if (searchMode && searchFocused && query.isNotBlank() && suggestions.query == query) {
+                if (suggestions.candidates.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+                            Column {
+                                suggestions.candidates.forEach { candidate ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clickable {
+                                                query = candidate
+                                                focusManager.clearFocus()
+                                                onSuggestion(candidate)
+                                            }.padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        NicoIcon(NicoSymbol.Search, modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(candidate, style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (suggestions.error != null) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        TextButton(onClick = { onSuggest(query) }) { Text("${suggestions.error} · 重试") }
+                    }
+                }
+            }
+
+            if (searchMode) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SearchScope.entries.forEach { scope ->
+                            GenrePill(text = scope.label, selected = feed.scope == scope,
+                                onClick = { onScope(scope) })
+                        }
+                    }
+                }
+            }
+
+            if (showingSearchDiscovery && query.isBlank()) {
                 if (searches.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -397,7 +449,7 @@ internal fun FeedScreen(
                                     Surface(
                                         onClick = {
                                             query = term
-                                            onSearchAll(term)
+                                            onSuggestion(term)
                                             focusManager.clearFocus()
                                         },
                                         shape = CircleShape,
@@ -416,54 +468,6 @@ internal fun FeedScreen(
                                             modifier = Modifier
                                                 .widthIn(max = 200.dp)
                                                 .padding(horizontal = 14.dp, vertical = 8.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "推荐关键词标签",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            suggestedSearchTopics.forEach { topic ->
-                                Surface(
-                                    onClick = {
-                                        query = queryForTopic(topic)
-                                        onSearchAll(query)
-                                        focusManager.clearFocus()
-                                    },
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                    ),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = topic.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                        )
-                                        Text(
-                                            text = " · ${topic.query}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
                                         )
                                     }
                                 }
@@ -672,6 +676,7 @@ private fun HomeSearchTrigger(onClick: () -> Unit) {
 private fun InlineSearchBar(
     value: String,
     onValueChange: (String) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
     hasResults: Boolean,
     focusRequester: FocusRequester,
     onBack: () -> Unit,
@@ -700,7 +705,7 @@ private fun InlineSearchBar(
         modifier = Modifier
             .fillMaxWidth()
             .focusRequester(focusRequester)
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { focused = it.isFocused; onFocusChange(it.isFocused) },
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyMedium.copy(
             color = MaterialTheme.colorScheme.onSurface,

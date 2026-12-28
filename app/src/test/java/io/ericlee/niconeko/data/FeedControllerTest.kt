@@ -19,7 +19,7 @@ class FeedControllerTest {
     @Test fun `new search wins even if cancelled source returns late`() = runTest {
         val oldResult = CompletableDeferred<VideoPage>()
         val source = object : VideoSource {
-            override suspend fun search(query: FeedQuery, page: Int, pageSize: Int): VideoPage =
+            override suspend fun search(query: FeedQuery, page: Int, sessionCookie: String?): VideoPage =
                 if (query.query == "old") withContext(NonCancellable) { oldResult.await() }
                 else VideoPage(listOf(second), 1, null)
         }
@@ -39,7 +39,7 @@ class FeedControllerTest {
         val pages = mutableListOf<Int>()
         var failPage = true
         val source = object : VideoSource {
-            override suspend fun search(query: FeedQuery, page: Int, pageSize: Int): VideoPage {
+            override suspend fun search(query: FeedQuery, page: Int, sessionCookie: String?): VideoPage {
                 pages += page
                 if (page == 1) return VideoPage(listOf(first), 3, 2)
                 if (failPage) throw IOException("network failure")
@@ -68,7 +68,7 @@ class FeedControllerTest {
         var calls = 0
         val queries = mutableListOf<FeedQuery>()
         val source = object : VideoSource {
-            override suspend fun search(query: FeedQuery, page: Int, pageSize: Int): VideoPage {
+            override suspend fun search(query: FeedQuery, page: Int, sessionCookie: String?): VideoPage {
                 calls++
                 queries += query
                 return VideoPage(listOf(first), 1, null)
@@ -97,7 +97,7 @@ class FeedControllerTest {
     @Test fun `leaving page cancels loading and ignores delayed old page`() = runTest {
         val result = CompletableDeferred<VideoPage>()
         val source = object : VideoSource {
-            override suspend fun search(query: FeedQuery, page: Int, pageSize: Int): VideoPage =
+            override suspend fun search(query: FeedQuery, page: Int, sessionCookie: String?): VideoPage =
                 withContext(NonCancellable) { result.await() }
         }
         val controller = FeedController(source, backgroundScope)
@@ -109,5 +109,70 @@ class FeedControllerTest {
         runCurrent()
         assertTrue(controller.state.value.videos.isEmpty())
         assertEquals("test", controller.state.value.query)
+    }
+
+    @Test fun `account change discards pages and late results then refreshes with frozen new identity`() = runTest {
+        var selected: String? = "user_session_A"
+        val oldResult = CompletableDeferred<VideoPage>()
+        val sessions = mutableListOf<String?>()
+        val source = object : VideoSource {
+            override fun captureSession() = selected
+            override suspend fun search(query: FeedQuery, page: Int, sessionCookie: String?): VideoPage {
+                sessions += sessionCookie
+                return if (sessionCookie == "user_session_A") withContext(NonCancellable) { oldResult.await() }
+                else VideoPage(listOf(second), 2, if (page == 1) 2 else null)
+            }
+        }
+        val controller = FeedController(source, backgroundScope)
+        controller.accountChanged(1)
+        controller.search("初音ミク", scope = SearchScope.Tag)
+        runCurrent()
+        selected = "user_session_B"
+        controller.accountChanged(2)
+        assertFalse(controller.state.value.loading)
+        assertTrue(controller.state.value.videos.isEmpty())
+        assertFalse(controller.state.value.hasMore)
+        assertEquals(SearchScope.Tag, controller.state.value.scope)
+        controller.refresh()
+        selected = "user_session_C" // A queued request keeps B; accountChanged cancels it when C is published.
+        runCurrent()
+        oldResult.complete(VideoPage(listOf(first), 3, 2))
+        runCurrent()
+        controller.loadMore()
+        runCurrent()
+        assertEquals(listOf("user_session_A", "user_session_B", "user_session_B"), sessions)
+        assertEquals(listOf(second), controller.state.value.videos)
+        assertEquals(2, controller.state.value.accountRevision)
+        controller.accountChanged(3)
+        selected = null
+        controller.refresh()
+        runCurrent()
+        assertNull(sessions.last())
+        assertEquals(3, controller.state.value.accountRevision)
+    }
+
+    @Test fun `tag submission is explicit resets genre and typed searches retain selected scope`() = runTest {
+        val queries = mutableListOf<FeedQuery>()
+        val source = object : VideoSource {
+            override suspend fun search(query: FeedQuery, page: Int, sessionCookie: String?): VideoPage {
+                queries += query
+                return VideoPage(emptyList(), 0, null)
+            }
+        }
+        val controller = FeedController(source, this)
+        controller.selectCategory("music_sound")
+        controller.selectSort(VideoSort.Newest)
+        controller.search("sm9", resetFilters = true, scope = SearchScope.Tag)
+        advanceUntilIdle()
+        controller.search("another tag")
+        advanceUntilIdle()
+        assertEquals(listOf(FeedQuery("sm9", SearchScope.Tag), FeedQuery("another tag", SearchScope.Tag)), queries)
+        controller.selectCategory("music_sound")
+        advanceUntilIdle()
+        controller.selectSort(VideoSort.Newest)
+        advanceUntilIdle()
+        controller.selectScope(SearchScope.Keyword)
+        advanceUntilIdle()
+        assertEquals(FeedQuery("another tag", SearchScope.Keyword), queries.last())
     }
 }

@@ -19,25 +19,43 @@ class FeedController(
     private var request: Job? = null
     private var generation = 0L
     private var activeQuery = FeedQuery()
+    private var activeSession: String? = null
     private var nextPage: Int? = null
+
+    fun accountChanged(revision: Long) {
+        if (mutableState.value.accountRevision == revision) return
+        cancel()
+        nextPage = null
+        activeSession = null
+        val current = mutableState.value
+        mutableState.value = FeedState(
+            accountRevision = revision,
+            query = current.query,
+            scope = current.scope,
+            category = current.category,
+            sort = current.sort,
+        )
+    }
 
     fun search(
         query: String,
-        resetCategory: Boolean = false,
+        resetFilters: Boolean = false,
         scope: SearchScope? = null,
     ) {
         val current = mutableState.value
         val trimmed = query.trim()
         val nextScope = scope ?: current.scope
-        val nextCategory = if (resetCategory) "全部" else current.category
+        val nextCategory = if (resetFilters) "全部" else current.category
+        val nextSort = if (resetFilters) VideoSort.Hot else current.sort
         if (trimmed.isEmpty()) {
             cancel()
             nextPage = null
             mutableState.value = FeedState(
+                accountRevision = current.accountRevision,
                 query = "",
                 scope = nextScope,
                 category = nextCategory,
-                sort = current.sort,
+                sort = nextSort,
             )
             return
         }
@@ -46,6 +64,7 @@ class FeedController(
                 query = trimmed,
                 scope = nextScope,
                 category = nextCategory,
+                sort = nextSort,
             ),
         )
     }
@@ -53,7 +72,7 @@ class FeedController(
     fun selectScope(scope: SearchScope) {
         val current = mutableState.value
         if (scope == current.scope) return
-        val updated = current.copy(scope = scope)
+        val updated = current.copy(scope = scope, category = "全部", sort = VideoSort.Hot)
         if (updated.query.isBlank()) {
             mutableState.value = updated
         } else {
@@ -100,6 +119,7 @@ class FeedController(
         request?.cancel()
         val currentGeneration = ++generation
         nextPage = null
+        activeSession = source.captureSession()
         activeQuery = FeedQuery(
             query = selection.query,
             scope = selection.scope,
@@ -107,6 +127,7 @@ class FeedController(
             sort = selection.sort,
         )
         mutableState.value = FeedState(
+            accountRevision = selection.accountRevision,
             loading = true,
             query = selection.query,
             scope = selection.scope,
@@ -114,7 +135,8 @@ class FeedController(
             sort = selection.sort,
         )
         val query = activeQuery
-        request = scope.launch { fetch(currentGeneration, query, page = 1, append = false) }
+        val session = activeSession
+        request = scope.launch { fetch(currentGeneration, query, session, page = 1, append = false) }
     }
 
     fun loadMore() {
@@ -124,12 +146,13 @@ class FeedController(
         mutableState.update { it.copy(loadingMore = true, error = null) }
         val currentGeneration = generation
         val query = activeQuery
-        request = scope.launch { fetch(currentGeneration, query, page = page, append = true) }
+        val session = activeSession
+        request = scope.launch { fetch(currentGeneration, query, session, page = page, append = true) }
     }
 
-    private suspend fun fetch(generationAtStart: Long, query: FeedQuery, page: Int, append: Boolean) {
+    private suspend fun fetch(generationAtStart: Long, query: FeedQuery, session: String?, page: Int, append: Boolean) {
         try {
-            val result = source.search(query, page)
+            val result = source.search(query, page, sessionCookie = session)
             if (generationAtStart != generation) return
             nextPage = result.nextPage
             mutableState.update { previous ->

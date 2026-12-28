@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class CreatorType { User, Channel }
 
-/** Stable service identity. Names may be absent in Snapshot search results until resolved. */
+/** Stable service identity; missing names are resolved from watch metadata. */
 @Serializable
 data class Creator(
     val id: String,
@@ -43,12 +43,12 @@ enum class SearchScope(val label: String) {
     Tag("标签"),
 }
 
-enum class VideoSort(val label: String, val sortKey: String, val sortOrder: String) {
-    Hot("综合热门", "hot", "none"),
-    Popular("播放最多", "viewCount", "desc"),
-    Newest("最新发布", "registeredAt", "desc"),
-    Comments("评论最多", "commentCount", "desc"),
-    Likes("点赞最多", "likeCount", "desc"),
+enum class VideoSort(val label: String, val webKey: String) {
+    Hot("综合热门", "hotLikeAndMylist"),
+    Popular("播放最多", "viewCount"),
+    Newest("最新发布", "registeredAt"),
+    Comments("评论最多", "commentCount"),
+    Likes("点赞最多", "likeCount"),
 }
 
 enum class ThemeMode(val label: String) {
@@ -65,6 +65,7 @@ data class AppSettings(
 )
 
 data class FeedState(
+    val accountRevision: Long = 0,
     val videos: List<Video> = emptyList(),
     val loading: Boolean = false,
     val loadingMore: Boolean = false,

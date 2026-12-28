@@ -1,6 +1,7 @@
 package io.ericlee.niconeko.ui.notifications
 
 import io.ericlee.niconeko.data.CreatorType
+import io.ericlee.niconeko.data.SearchScope
 import io.ericlee.niconeko.data.notifications.NotificationItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -46,11 +47,11 @@ class NotificationNavigationTest {
             resolveNotificationAction(notification("https://www.nicovideo.jp/ranking/genre/all")),
         )
         assertEquals(
-            NotificationAction.OpenSearch("VOCALOID"),
+            NotificationAction.OpenSearch("VOCALOID", SearchScope.Tag),
             resolveNotificationAction(notification("https://www.nicovideo.jp/tag/VOCALOID")),
         )
         assertEquals(
-            NotificationAction.OpenSearch("初音ミク"),
+            NotificationAction.OpenSearch("初音ミク", SearchScope.Keyword),
             resolveNotificationAction(notification("https://sp.nicovideo.jp/search/%E5%88%9D%E9%9F%B3%E3%83%9F%E3%82%AF")),
         )
         assertEquals(

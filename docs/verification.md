@@ -17,3 +17,27 @@
 - 最终 Debug 打包及 Lint 已通过，Lint 0 错误、19 个警告、1 个提示。更新包为 `app/build/outputs/apk/debug/Niconeko-debug-channel-fix.apk`。
 
 所有构建检查串行执行，单 agent、单 Gradle worker；构建堆 512 MB、Metaspace 320 MB、测试堆 192 MB，输出写入日志。
+
+
+## 官方网页视频搜索（2026-12-28）
+
+- 视频搜索改用官方 `/search/{word}` 和 `/tag/{word}` JSON 页面接口，删除旧 nvapi 直连参数和响应解析路径。每页条数及分页上限取自网页协议和服务端元数据；热门、播放、发布时间、评论、点赞使用网页排序参数。
+- 登录搜索捕获当前已验证账号身份，分页沿用该身份；账号变更取消旧请求、清空结果和分页，并在前台重新搜索。失效凭据收到访客页时显示登录失效，响应 Cookie 不替换身份。
+- 官方输入联想词使用 `/suggestion/expand/{word}`，不携带账号 Cookie；200 ms 防抖、10 项候选、5 个输入缓存，取消／迟到响应隔离。固定兴趣词及原来的 `SearchSuggestions.kt` 直接删除，不兼容、不迁移。
+- 点击播放页原文标签明确发起标签搜索；通知的标签／关键词路由保留类型。新搜索和类型切换恢复默认筛选，刷新与账号变更保留当前条件。自由输入不进行静默翻译，原有编号／分享链接直达播放继续生效。
+
+实际协议和范围记录在 [视频搜索与联想词](SEARCH_PROTOCOL.md)。
+
+
+本轮实际验证：
+
+- 最终全量单测：85 个测试类、672 项测试，0 失败、0 错误、0 跳过。
+- 使用编译后的实际仓库代码及应用 User-Agent，无 Cookie 调用真实搜索接口：关键词“初音ミク”第 1／2 页显示 31／32 条，标签第 1／2 页显示 31／32 条；这些显示数已按官方屏蔽／敏感遮罩标志过滤。音乐分区／播放排序第 2 页显示 32 条。两种搜索的第 2 页确实推进，未重复第 1 页首条。
+- 同一实际联想仓库请求“初音”，成功返回 10 个官方候选词，其中包含“初音ミク”。首次复测遇到本机 DNS／TLS 超时；删除额外的 5 秒总超时，沿用共享网络客户端的超时，最终复测成功。输入变化的即时取消继续生效。
+- 本轮没有有效个人账号，登录 Cookie 的身份捕获、隔离、切换与失效处理由 MockWebServer／控制器单测验证；未进行有效账号搜索与最终 APK 的真机界面操作。
+
+- 最终 Lint 已通过：0 错误、23 个警告、1 个提示。
+
+- 最终 Debug 构建通过。APK：`app/build/outputs/apk/debug/Niconeko-debug-search-fix.apk`，20,794,316 字节；ZIP 完整性检查通过，DEX 包含新搜索与联想仓库／控制器，未包含旧 `SearchSuggestionsKt`、固定兴趣词字段或旧直连接口地址。SHA-256：`e178c150e93eb0f9ad16aabcef3dbc481650e924635aeef6b6512fb8cdf2e57b`。
+
+全部 Gradle 检查串行执行，单 agent、单 worker；堆 512 MB、Metaspace 320 MB、测试堆 192 MB，Kotlin 编译和 Lint 使用 in-process。最终日志位于 Termux 临时目录中的 `niconeko-search-final-tests.log`、`niconeko-search-lint.log`、`niconeko-search-assemble.log`；公开接口复测日志为 `niconeko-public-search-check.log` 和 `niconeko-public-suggestion-check.log`。

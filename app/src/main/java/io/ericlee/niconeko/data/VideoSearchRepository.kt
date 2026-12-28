@@ -1,5 +1,6 @@
 package io.ericlee.niconeko.data
 
+import io.ericlee.niconeko.data.account.SessionCookie
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -7,6 +8,8 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -37,15 +40,17 @@ data class FeedQuery(
 data class VideoPage(val videos: List<Video>, val totalCount: Int, val nextPage: Int?)
 
 interface VideoSource {
-    suspend fun search(query: FeedQuery, page: Int = 1, pageSize: Int = 25): VideoPage
+    fun captureSession(): String? = null
+    suspend fun search(query: FeedQuery, page: Int = 1, sessionCookie: String? = captureSession()): VideoPage
 }
 
 class VideoServiceException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-/** Official Niconico real-time video search API (nvapi v2/search/video, non-Snapshot). */
+/** Official web video search BFF, including account filtering and server pagination. */
 class VideoSearchRepository(
     client: OkHttpClient = NetworkClient.shared,
     private val endpoint: HttpUrl = ENDPOINT.toHttpUrl(),
+    private val sessionCookie: () -> String? = { null },
 ) : VideoSource {
     private val client = client.newBuilder()
         .cookieJar(CookieJar.NO_COOKIES)
@@ -56,74 +61,92 @@ class VideoSearchRepository(
 
     @Volatile private var retryAfterNanos = 0L
 
-    override suspend fun search(query: FeedQuery, page: Int, pageSize: Int): VideoPage =
+    override fun captureSession(): String? = sessionCookie()
+
+    override suspend fun search(query: FeedQuery, page: Int, sessionCookie: String?): VideoPage =
         withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
             if (System.nanoTime() < retryAfterNanos) {
                 throw VideoServiceException("服务暂时繁忙，请稍后再试。")
             }
+            val session = sessionCookie?.let {
+                try { SessionCookie.parse(it) }
+                catch (_: IllegalArgumentException) { throw VideoServiceException("登录凭据无效，请重新登录。") }
+            }
+            val url = buildUrl(query, page)
             val request = Request.Builder()
-                .url(buildUrl(query, page, pageSize))
-                .header("Accept", "application/json")
+                .url(url)
+                // The web BFF rejects application/json with HTTP 406.
+                .header("Accept", "*/*")
                 .header("User-Agent", ClientIdentity.USER_AGENT)
                 .header("Origin", "https://www.nicovideo.jp")
-                .header("Referer", "https://www.nicovideo.jp/")
+                .header("Referer", url.newBuilder().removeAllQueryParameters("responseType").build().toString())
                 .header("X-Frontend-Id", "6")
                 .header("X-Frontend-Version", "0")
+                .apply { if (session != null) header("Cookie", "user_session=$session") }
                 .build()
             val body = client.newCall(request).awaitBody()
-            parseVideoSearchResponse(body, page)
+            parseVideoSearchResponse(body, page, loggedIn = session != null)
         }
 
-    internal fun buildUrl(query: FeedQuery, page: Int, pageSize: Int): HttpUrl {
+    internal fun buildUrl(query: FeedQuery, page: Int): HttpUrl {
         val trimmed = query.query.trim()
         require(trimmed.isNotEmpty()) { "Search query must not be blank" }
         require(page in 1..MAX_PAGE) { "Page must be between 1 and $MAX_PAGE" }
-        require(pageSize in 1..100) { "Page size must be between 1 and 100" }
         return endpoint.newBuilder()
-            .addQueryParameter(if (query.scope == SearchScope.Tag) "tag" else "keyword", trimmed)
-            .addQueryParameter("sortKey", query.sort.sortKey)
-            .addQueryParameter("sortOrder", query.sort.sortOrder)
-            .addQueryParameter("pageSize", pageSize.toString())
+            .addPathSegment(if (query.scope == SearchScope.Tag) "tag" else "search")
+            .addPathSegment(trimmed)
+            .addQueryParameter("responseType", "json")
+            .addQueryParameter("sort", query.sort.webKey)
+            .apply { if (query.sort != VideoSort.Hot) addQueryParameter("order", "desc") }
             .addQueryParameter("page", page.toString())
-            .addQueryParameter("allowFutureContents", "true")
-            .addQueryParameter("searchByUser", "false")
-            .addQueryParameter("minMylistCount", "0")
-            .addQueryParameter("maxMylistCount", "0")
-            .addQueryParameter("sensitiveContent", "mask")
             .apply {
                 if (query.category != "全部") {
                     require(GENRE_KEY_PATTERN.matches(query.category)) { "Genre key must be a valid official key" }
-                    addQueryParameter("genres", query.category)
+                    addQueryParameter("genre", query.category)
                 }
             }
             .build()
     }
 
-    internal fun parseVideoSearchResponse(body: String, page: Int): VideoPage {
+    internal fun parseVideoSearchResponse(body: String, page: Int, loggedIn: Boolean = false): VideoPage {
         val root = try {
             Json.parseToJsonElement(body) as? JsonObject
         } catch (error: SerializationException) {
             throw VideoServiceException("搜索服务返回了无法读取的数据。", error)
-        } ?: throw VideoServiceException("搜索服务返回了无法读取的数据。")
+        } ?: invalidResponse()
 
-        val status = root.obj("meta")?.integer("status")
-        if (status != 200) {
-            throw serviceError(status ?: 500)
+        val status = root.obj("meta")?.integer("status") ?: invalidResponse()
+        if (status != 200) throw serviceError(status)
+        val data = root.obj("data") ?: invalidResponse()
+        val response = data.obj("response") ?: invalidResponse()
+        if (loggedIn && data.obj("googleTagManager")?.obj("user")?.text("login_status") == "not_login") {
+            throw VideoServiceException("登录已失效，请重新登录后重试。")
         }
-        val data = root.obj("data") ?: throw VideoServiceException("搜索服务返回了无法读取的数据。")
-        val items = data["items"] as? JsonArray ?: throw VideoServiceException("搜索服务返回了无法读取的数据。")
-        val total = (data.number("totalCount") ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-        val hasNext = data.boolean("hasNext") == true
-        val videos = items.mapNotNull { element ->
-            (element as? JsonObject)?.toVideo()
-        }.distinctBy { it.id }
-
+        val result = response.obj("$" + "getSearchVideoV2") ?: invalidResponse()
+        result.obj("error")?.let { error ->
+            val message = listOfNotNull(error.text("heading"), error.text("message"))
+                .filter(String::isNotBlank).joinToString("：").take(500)
+            throw VideoServiceException(if (message.isEmpty()) "搜索服务返回了错误，请稍后重试。" else "搜索失败：$message")
+        }
+        val search = result.obj("data") ?: invalidResponse()
+        val pagination = response.obj("page")?.obj("common")?.obj("pagination") ?: invalidResponse()
+        val currentPage = pagination.integer("page") ?: invalidResponse()
+        val maxPage = pagination.integer("maxPage") ?: invalidResponse()
+        if (currentPage != page || maxPage < 0) invalidResponse()
+        val items = search["items"] as? JsonArray ?: invalidResponse()
+        val total = (pagination.number("totalCount") ?: invalidResponse())
+            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val hasNext = search.boolean("hasNext") ?: invalidResponse()
+        val videos = items.mapNotNull { element -> (element as? JsonObject)?.toVideo() }.distinctBy { it.id }
         return VideoPage(
             videos = videos,
             totalCount = total,
-            nextPage = (page + 1).takeIf { hasNext && items.isNotEmpty() && page < MAX_PAGE },
+            nextPage = (page + 1).takeIf { hasNext && items.isNotEmpty() && page < minOf(maxPage, MAX_PAGE) },
         )
     }
+
+    private fun invalidResponse(): Nothing = throw VideoServiceException("搜索服务返回了无法读取的数据。")
 
     private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
@@ -167,7 +190,8 @@ class VideoSearchRepository(
         return VideoServiceException(
             when (status) {
                 400 -> "搜索条件无法识别，请修改关键词后重试。"
-                401, 403 -> "当前网络无法访问搜索服务，请稍后重试。"
+                401 -> "登录已失效，请重新登录后重试。"
+                403 -> "搜索服务拒绝访问，请检查账号权限或稍后重试。"
                 429 -> "请求过于频繁，请稍后再试。"
                 503 -> "Niconico 正在维护，请稍后重试。"
                 else -> "搜索服务暂时不可用（$status），请稍后再试。"
@@ -176,8 +200,8 @@ class VideoSearchRepository(
     }
 
     companion object {
-        const val ENDPOINT = "https://nvapi.nicovideo.jp/v2/search/video"
-        const val MAX_PAGE = 500
+        const val ENDPOINT = "https://www.nicovideo.jp/"
+        const val MAX_PAGE = 157
         private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024L
         private val GENRE_KEY_PATTERN = Regex("[a-z][a-z0-9_]*")
     }

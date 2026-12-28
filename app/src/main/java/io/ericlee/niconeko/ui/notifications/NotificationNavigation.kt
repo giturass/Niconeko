@@ -1,6 +1,7 @@
 package io.ericlee.niconeko.ui.notifications
 
 import io.ericlee.niconeko.data.Creator
+import io.ericlee.niconeko.data.SearchScope
 import io.ericlee.niconeko.data.notifications.NotificationItem
 import io.ericlee.niconeko.ui.navigation.DeepLinkTarget
 import io.ericlee.niconeko.ui.navigation.parseNiconicoDeepLink
@@ -10,7 +11,7 @@ internal sealed interface NotificationAction {
     data class OpenVideo(val id: String, val title: String) : NotificationAction
     data class OpenLive(val id: String, val title: String) : NotificationAction
     data class OpenCreator(val creator: Creator) : NotificationAction
-    data class OpenSearch(val query: String) : NotificationAction
+    data class OpenSearch(val query: String, val scope: SearchScope) : NotificationAction
     data object OpenRanking : NotificationAction
     data object OpenLiveFeed : NotificationAction
     data object OpenActivity : NotificationAction
@@ -46,7 +47,7 @@ internal fun resolveNotificationAction(item: NotificationItem): NotificationActi
         when (first) {
             "ranking" -> return NotificationAction.OpenRanking
             "tag", "search" -> second?.trim()?.takeIf(String::isNotEmpty)?.let {
-                return NotificationAction.OpenSearch(it)
+                return NotificationAction.OpenSearch(it, if (first == "tag") SearchScope.Tag else SearchScope.Keyword)
             }
             "my" -> when (second?.lowercase()) {
                 "history" -> return NotificationAction.OpenHistory

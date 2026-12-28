@@ -248,6 +248,7 @@ fun NicoApp(
     val liveFeed by model.liveFeed.collectAsStateWithLifecycle()
     val genres by model.genres.collectAsStateWithLifecycle()
     val searchFeed by model.searchFeed.collectAsStateWithLifecycle()
+    val searchSuggestions by model.searchSuggestions.collectAsStateWithLifecycle()
     val watchLater by model.watchLater.collectAsStateWithLifecycle()
     val searchHistory by model.searchHistory.collectAsStateWithLifecycle()
     val stateHolder = rememberSaveableStateHolder()
@@ -473,11 +474,6 @@ fun NicoApp(
         if (id == null) model.search(input)
         else openVideo(Video(id, id, "", countsKnown = false))
     }
-    val searchVideoAll: (String) -> Unit = { input ->
-        val id = parseDirectVideoId(input)
-        if (id == null) model.searchAll(input)
-        else openVideo(Video(id, id, "", countsKnown = false))
-    }
     val searchLive: (String) -> Unit = { input ->
         val id = parseLiveProgramId(input)
         if (id == null) model.searchLive(input)
@@ -555,7 +551,7 @@ fun NicoApp(
                 selectedProfile = null
                 profileReturnVideoId = null
                 searching = true
-                model.searchAll(action.query)
+                model.search(action.query, action.scope)
             }
             NotificationAction.OpenRanking -> navigate(Destination.Ranking)
             NotificationAction.OpenLiveFeed -> {
@@ -708,7 +704,10 @@ fun NicoApp(
                                                 FeedScreen(
                                                     searchMode = activePage.searching, feed = if (activePage.searching) searchFeed else homeFeed,
                                                     favorites = favorites, onSearch = searchVideo,
-                                                    onSearchAll = searchVideoAll,
+                                                    suggestions = searchSuggestions,
+                                                    onSuggest = model::suggestSearch,
+                                                    onSuggestion = { model.search(it) },
+                                                    onScope = model::selectSearchScope,
                                                     onCategory = model::selectSearchCategory,
                                                     onSort = model::selectSearchSort,
                                                     onRefresh = if (activePage.searching) model::refreshSearch else model::refresh,
@@ -864,7 +863,7 @@ fun NicoApp(
                             profileReturnVideoId = null
                             minimized = true
                             searching = true
-                            model.searchAll(tag)
+                            model.search(tag, io.ericlee.niconeko.data.SearchScope.Tag)
                         },
                         onOpenVideo = openVideo,
                         onOpenDeepLink = openDeepLink,

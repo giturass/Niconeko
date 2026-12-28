@@ -9,6 +9,8 @@ import io.ericlee.niconeko.data.preferences.AppPreferences
 import io.ericlee.niconeko.data.NetworkClient
 import io.ericlee.niconeko.data.SearchScope
 import io.ericlee.niconeko.data.VideoSearchRepository
+import io.ericlee.niconeko.data.SearchSuggestionController
+import io.ericlee.niconeko.data.SearchSuggestionRepository
 import io.ericlee.niconeko.data.ThemeMode
 import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.VideoSort
@@ -61,9 +63,11 @@ import kotlinx.coroutines.launch
 
 class NicoViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = AppPreferences(application.getSharedPreferences("niconeko", Context.MODE_PRIVATE))
-    private val searchRepository = VideoSearchRepository()
-    private val searchController = FeedController(searchRepository, viewModelScope)
     private val accountRepository = AccountRepository(application)
+    private val searchRepository = VideoSearchRepository(sessionCookie = accountRepository::sessionCookie)
+    private val searchController = FeedController(searchRepository, viewModelScope)
+    private val searchSuggestionController = SearchSuggestionController(SearchSuggestionRepository(), viewModelScope)
+    val searchSuggestions = searchSuggestionController.state
     private val socialController = AccountSocialController(viewModelScope, AccountSocialService())
     private val systemNotifications = SystemNotifications(application)
     private val notificationsController = NotificationsController(viewModelScope,
@@ -130,11 +134,12 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
             resumeActivityMore = activities.value.loadingMore
             resumeGenres = genres.value.loading
             searchController.cancel(); rankingController.cancel(); activityController.cancel()
+            searchSuggestionController.cancel()
             genresJob?.cancel()
             mutableGenres.value = mutableGenres.value.copy(loading = false)
         } else {
             when (activePage) {
-                AppPage.Search -> if (resumeSearchMore) searchController.loadMore()
+                AppPage.Search -> if (resumeSearchMore && searchFeed.value.hasMore) searchController.loadMore()
                     else if (resumeSearch || searchRequested && searchFeed.value.videos.isEmpty()) searchController.refresh()
                 AppPage.Ranking -> if (resumeRankingMore) rankingController.loadMore()
                     else if (resumeRanking || ranking.value.videos.isEmpty()) rankingController.refresh()
@@ -189,7 +194,11 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         if (account.revision == history.accountRevision) history
         else WatchHistoryState(loading = account.hasSession, requiresLogin = !account.hasSession)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, WatchHistoryState())
-    val searchFeed = searchController.state
+    val searchFeed = combine(account, searchController.state) { account, search ->
+        if (account.revision == search.accountRevision) search
+        else search.copy(accountRevision = account.revision, videos = emptyList(), totalCount = 0,
+            hasMore = false, loading = false, loadingMore = false, error = null)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, FeedState())
     val favorites = videoActions.map { states -> states.values.filter { it.favorite == true }.map { it.video } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val watchLater = videoActions.map { states -> states.values.filter { it.watchLater == true }.map { it.video } }
@@ -213,6 +222,10 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
                 liveController.accountChanged(snapshot.revision, snapshot.hasSession)
                 recommendationsController.accountChanged(snapshot.revision, snapshot.hasSession)
                 historyController.accountChanged(snapshot.revision, snapshot.hasSession)
+                searchController.accountChanged(snapshot.revision)
+                searchSuggestionController.cancel()
+                resumeSearchMore = false
+                if (browseForeground && activePage == AppPage.Search && searchRequested) searchController.refresh()
                 if (browseForeground && activePage == AppPage.Home && !homePaused) {
                     recommendationsController.activate()
                 }
@@ -314,7 +327,11 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         activePage = page
         val currentAccount = account.value
         if (page != AppPage.Home) recommendationsController.cancel()
-        if (page != AppPage.Search) searchController.cancel()
+        if (page != AppPage.Search) {
+            searchController.cancel()
+            searchSuggestionController.cancel()
+        }
+        searchController.accountChanged(currentAccount.revision)
         if (page != AppPage.Ranking) rankingController.cancel()
         if (page != AppPage.Activity) {
             activityController.cancel()
@@ -405,20 +422,23 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
         followController.refresh()
     }
 
-    fun search(query: String) {
+    fun search(query: String, scope: SearchScope? = null) {
+        searchController.accountChanged(account.value.revision)
+        searchSuggestionController.cancel()
         val trimmed = query.trim()
         searchRequested = trimmed.isNotEmpty()
         if (trimmed.isNotEmpty()) preferences.recordSearch(trimmed)
-        searchController.search(trimmed, scope = SearchScope.Keyword)
+        searchController.search(trimmed, resetFilters = true, scope = scope)
     }
-    fun searchAll(query: String, scope: SearchScope = SearchScope.Keyword) {
-        val trimmed = query.trim()
-        searchRequested = trimmed.isNotEmpty()
-        if (trimmed.isNotEmpty()) preferences.recordSearch(trimmed)
-        searchController.search(trimmed, resetCategory = true, scope = scope)
+    fun suggestSearch(query: String) = searchSuggestionController.submit(query)
+    fun selectSearchScope(scope: SearchScope) {
+        searchController.accountChanged(account.value.revision)
+        searchController.selectScope(scope)
     }
-    fun selectSearchScope(scope: SearchScope) = searchController.selectScope(scope)
-    fun selectSearchCategory(category: String) { if (validCategory(category)) searchController.selectCategory(category) }
+    fun selectSearchCategory(category: String) {
+        searchController.accountChanged(account.value.revision)
+        if (validCategory(category)) searchController.selectCategory(category)
+    }
     private fun syncLiveAccount() {
         val currentAccount = account.value
         liveController.accountChanged(currentAccount.revision, currentAccount.hasSession)
@@ -428,9 +448,18 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun loadMoreLive() { syncLiveAccount(); liveController.loadMore() }
     fun cancelLive() = liveController.cancel()
     fun resumeLive() { syncLiveAccount(); liveController.activate() }
-    fun selectSearchSort(sort: VideoSort) = searchController.selectSort(sort)
-    fun refreshSearch() = searchController.refresh()
-    fun loadMoreSearch() = searchController.loadMore()
+    fun selectSearchSort(sort: VideoSort) {
+        searchController.accountChanged(account.value.revision)
+        searchController.selectSort(sort)
+    }
+    fun refreshSearch() {
+        searchController.accountChanged(account.value.revision)
+        searchController.refresh()
+    }
+    fun loadMoreSearch() {
+        searchController.accountChanged(account.value.revision)
+        searchController.loadMore()
+    }
     fun refresh() {
         val currentAccount = account.value
         recommendationsController.accountChanged(currentAccount.revision, currentAccount.hasSession)
