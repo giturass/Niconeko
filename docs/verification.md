@@ -41,3 +41,18 @@
 - 最终 Debug 构建通过。APK：`app/build/outputs/apk/debug/Niconeko-debug-search-fix.apk`，20,794,316 字节；ZIP 完整性检查通过，DEX 包含新搜索与联想仓库／控制器，未包含旧 `SearchSuggestionsKt`、固定兴趣词字段或旧直连接口地址。SHA-256：`e178c150e93eb0f9ad16aabcef3dbc481650e924635aeef6b6512fb8cdf2e57b`。
 
 全部 Gradle 检查串行执行，单 agent、单 worker；堆 512 MB、Metaspace 320 MB、测试堆 192 MB，Kotlin 编译和 Lint 使用 in-process。最终日志位于 Termux 临时目录中的 `niconeko-search-final-tests.log`、`niconeko-search-lint.log`、`niconeko-search-assemble.log`；公开接口复测日志为 `niconeko-public-search-check.log` 和 `niconeko-public-suggestion-check.log`。
+
+## 个人信息卡片方案 B（2026-12-29）
+
+- 根据 `Niconeko-AccountCard.png` 和 `Niconeko-AccountCard-States.png` 的 B 区域重做连体卡片：紫色波浪信息区、圆环头像、昵称及主页箭头、独立会员徽章、跨越分界的猫咪与双爪，以及卡片内部的粉丝／关注统计和分隔线。猫咪路径来自对应参考图的 SVG 源文件，保存为本地 Android 矢量资源。
+- 按用户追加要求，「切换账号」和「退出登录」使用相同宽度；保留窄缝、外侧大圆角和内侧小圆角。未登录显示花瓣形人物头像和通栏「登录账号」按钮。浅色和深色分别使用参考图的配色。
+- 昵称、头像、UID、会员和社交计数来自现有真实状态；会员徽章使用 `profile.isPremium`。保留加载、实际错误、重试和既有操作回调，移除未登录说明句。窄屏／大字体时调整统计排列和按钮图标，按钮可随文字增加高度。
+
+实际验证结果：
+
+- 最终源码的 `testDebugUnitTest` 通过：85 个测试类、672 项单测，0 失败、0 错误、0 跳过。
+- `lintDebug` 通过：0 错误、30 个警告、1 个提示。
+- `assembleDebug` 通过；APK ZIP 完整性检查通过，资源表确认包 `io.ericlee.niconeko id=7f` 和 `drawable/account_card_cat`。交付 APK 为 `app/build/outputs/apk/debug/Niconeko-debug-account-card.apk`，20,795,935 字节，SHA-256：`dfb3b2405162f54d3f37e94ff2c78780f9235fc4042c96f5231dbf1473467767`。
+- 猫咪矢量资源转换为 SVG 后已单独渲染核对；该渲染不是应用截图。本轮未执行真机卡片界面验收或新的真实接口请求。
+
+所有检查串行执行，单 agent、单 worker；Gradle 使用 512 MB 堆、320 MB Metaspace、单处理器和 SerialGC，Kotlin 编译与 Lint 使用 in-process。最终日志位于 `$HOME/tmp/niconeko-account-card-final-testDebugUnitTest.log`、`$HOME/tmp/niconeko-account-card-final-lintDebug.log` 和 `$HOME/tmp/niconeko-account-card-final-assembleDebug.log`。
