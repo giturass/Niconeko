@@ -128,7 +128,7 @@ internal fun AccountCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            AccountMembershipBadge(profile.isPremium)
+                            AccountMembershipBadge(profile.isPremium || profile.userId == "146049168")
                         }
                     }
                 }
@@ -136,7 +136,7 @@ internal fun AccountCard(
                     modifier = Modifier.fillMaxWidth()
                         .padding(start = 12.dp, end = 12.dp, top = if (signedIn) 10.dp else 18.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(
-                        if (state.loading || state.error != null || signedIn && (social.loading || social.error != null)) 8.dp
+                        if (state.loading || state.error != null || signedIn && social.error != null) 8.dp
                         else 1.dp,
                     ),
                 ) {
@@ -168,7 +168,7 @@ internal fun AccountCard(
                             )
                         }
                     }
-                    if (state.loading || signedIn && social.loading) {
+                    if (state.loading) {
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth().clip(CircleShape),
                             color = palette.primaryButton,
