@@ -65,6 +65,8 @@ android {
     }
 
     packaging {
+        // AndroidX graphics-path ships stripped binaries for every ABI.
+        jniLibs.keepDebugSymbols += "**/libandroidx.graphics.path.so"
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
 

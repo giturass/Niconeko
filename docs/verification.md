@@ -57,3 +57,12 @@
 - 猫咪矢量资源转换为 SVG 后已单独渲染核对；该渲染不是应用截图。本轮未执行真机卡片界面验收或新的真实接口请求。
 
 所有检查串行执行，单 agent、单 worker；Gradle 使用 512 MB 堆、320 MB Metaspace、单处理器和 SerialGC，Kotlin 编译与 Lint 使用 in-process。最终日志位于 `$HOME/tmp/niconeko-account-card-fix-testDebugUnitTest.log`、`$HOME/tmp/niconeko-account-card-fix-lintDebug.log` 和 `$HOME/tmp/niconeko-account-card-fix-assembleDebug.log`。
+
+## Lint 与 GitHub Actions 构建（2026-12-31）
+
+- 清理前的本地 `lintDebug` 报告有 29 个警告、1 个提示。主代码与测试代码另有 22 处 Kotlin 编译警告。
+- 提交 `1383874` 在 Termux 串行通过 `testDebugUnitTest`、`lintDebug` 和 `assembleDebug`。85 个测试类共 673 项单测，0 失败、0 错误、0 跳过。Lint 未发现问题。Debug APK 通过 ZIP 完整性检查。Termux 的 Gradle 原生集成、aapt2 覆盖配置和 JVM 元空间提示单独计入本机环境。
+- [Release APK 运行 52934116497](https://github.com/giturass/Niconeko/actions/runs/52934116497) 完成了 87 个 Gradle 任务。Lint 未发现问题，单测、R8、Release 构建及 APK v2、v3 验签通过。GitHub 检查标注为空，未发现 Kotlin 或 Gradle 弃用提示。下载的 APK 通过 SHA-256 与 ZIP 完整性检查，包含 OkHttp 域名校验表及初始化组件。
+- 此次运行中 Gradle 仍提示无法剥离 `libandroidx.graphics.path.so`。检查 AndroidX 原始库、Debug 和 Release 包中的四种 ABI 后，确认均已剥离调试符号，后续只对该库跳过重复剥离。
+- JVM 单测使用同版本的 OkHttp JVM 实现读取域名校验表。Android 应用保留 Android 实现。未关闭全局 Lint 或编译器警告。登录及评论验证所需的 JavaScript、必须检查返回值的同步存储和直播连接的 ALPN 兼容设置均在调用处注明原因。
+- Android 工作流保持手动停用。未创建 GitHub Release，未执行新的线上接口测试或真机播放验收。
