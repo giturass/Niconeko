@@ -62,7 +62,9 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
-          ./gradlew lintDebug testDebugUnitTest assembleRelease --stacktrace --warning-mode all
+          ./gradlew --no-daemon --max-workers=1 --no-parallel \
+            -Dorg.gradle.jvmargs='-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' \
+            lintDebug testDebugUnitTest assembleRelease --stacktrace --warning-mode all
           cat app/build/reports/lint-results-debug.txt
 
       - name: Verify and package release APK
