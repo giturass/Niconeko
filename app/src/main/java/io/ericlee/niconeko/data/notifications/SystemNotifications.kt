@@ -28,6 +28,8 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class SystemNotificationMessage(val id: String, val title: String, val body: String, val unread: Boolean)
 
@@ -51,12 +53,12 @@ class SystemNotifications(context: Context) {
             NotificationManagerCompat.from(context).areNotificationsEnabled() &&
             manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
 
-    fun foregroundActive(active: Boolean) = synchronized(lock) { foreground = active }
+    fun foregroundActive(active: Boolean) { foreground = active }
 
     /** Called only with the application model's remotely verified current identity. */
-    fun accountChanged(userId: String?, revision: Long) = synchronized(lock) {
+    suspend fun accountChanged(userId: String?, revision: Long): Unit = onStorage {
         val validId = userId?.takeIf { it.toLongOrNull()?.let { n -> n > 0 } == true }
-        if (preferences.getString(KEY_USER, null) == validId && preferences.getLong(KEY_REVISION, -1) == revision) return@synchronized
+        if (preferences.getString(KEY_USER, null) == validId && preferences.getLong(KEY_REVISION, -1) == revision) return@onStorage
         val work = WorkManager.getInstance(context)
         work.cancelUniqueWork(WORK_NAME)
         cancelAccountNotifications()
@@ -68,14 +70,21 @@ class SystemNotifications(context: Context) {
         if (!disabledInProcess) schedule()
     }
 
-    fun permissionChanged() = synchronized(lock) {
+    suspend fun permissionChanged(): Unit = onStorage {
         if (permissionAvailable()) schedule() else WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+        Unit
     }
 
     /** Foreground data establishes the same deduplication baseline as a background sync. */
-    fun deliver(userId: String, messages: List<SystemNotificationMessage>) = synchronized(lock) {
-        if (disabledInProcess || preferences.getString(KEY_USER, null) != userId) return@synchronized
+    suspend fun deliver(userId: String, revision: Long, messages: List<SystemNotificationMessage>): Unit = onStorage {
+        if (disabledInProcess || preferences.getString(KEY_USER, null) != userId ||
+            preferences.getLong(KEY_REVISION, -1) != revision) return@onStorage
         observeAndDeliver(userId, messages)
+        Unit
+    }
+
+    private suspend fun <T> onStorage(action: () -> T): T = withContext(Dispatchers.IO) {
+        synchronized(lock) { action() }
     }
 
     internal fun canRun(userId: String, epoch: String): Boolean = synchronized(lock) {
@@ -167,7 +176,7 @@ class SystemNotifications(context: Context) {
         private const val MAX_ALERTS_PER_SYNC = 5
         private const val MAX_ACTIVE_ALERTS = 8
         private val lock = Any()
-        private var foreground = false
+        @Volatile private var foreground = false
         private var disabledInProcess = false
         private fun tag(userId: String) = "$TAG_PREFIX$userId"
         private fun notificationId(id: String) = id.hashCode()

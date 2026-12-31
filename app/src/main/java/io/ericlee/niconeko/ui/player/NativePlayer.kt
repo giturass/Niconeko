@@ -6,10 +6,6 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.ComponentName
-import android.content.Intent
-import android.content.ServiceConnection
-import android.os.IBinder
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.os.Build
@@ -17,13 +13,9 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -58,19 +51,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import io.ericlee.niconeko.data.Video
 import io.ericlee.niconeko.data.Creator
-import io.ericlee.niconeko.data.player.PlaybackService
 import io.ericlee.niconeko.data.player.PlaybackSession
 import io.ericlee.niconeko.data.player.PlaybackQualityPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.Locale
 import io.ericlee.niconeko.ui.components.NicoIcon
 import io.ericlee.niconeko.ui.components.NicoSymbol
 import io.ericlee.niconeko.ui.translation.TranslationViewModel
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -94,36 +83,9 @@ internal fun NativePlayer(videoId: String, onRetry: () -> Unit, modifier: Modifi
     commentBridge: PlayerCommentBridge,
     translationModel: TranslationViewModel? = null) {
     val context = LocalContext.current
-    var session by remember(videoId, sessionCookie, reloadToken) { mutableStateOf<PlaybackSession?>(null) }
-    var connectionError by remember(videoId, sessionCookie, reloadToken) { mutableStateOf(false) }
-    val currentTitle by rememberUpdatedState(videoTitle)
-    DisposableEffect(videoId, sessionCookie, reloadToken, retainExistingSession) {
-        val appContext = context.applicationContext
-        var disposed = false
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                if (!disposed) {
-                    session = runCatching { (binder as? PlaybackService.LocalBinder)?.open(playbackVideo, sessionCookie, currentTitle, reloadToken, retainExistingSession) }.getOrNull()
-                    connectionError = session == null
-                }
-            }
-            override fun onServiceDisconnected(name: ComponentName?) {
-                if (!disposed) {
-                    session = null
-                    connectionError = true
-                }
-            }
-        }
-        val bound = runCatching { appContext.bindService(
-            Intent(appContext, PlaybackService::class.java).setAction(PlaybackService.ACTION_LOCAL_BIND),
-            connection, Context.BIND_AUTO_CREATE) }.getOrDefault(false)
-        if (!bound) connectionError = true
-        onDispose {
-            disposed = true
-            if (bound) appContext.unbindService(connection)
-        }
-    }
-    val currentSession = session
+    val connection = rememberPlayerServiceConnection(playbackVideo, sessionCookie, videoTitle, reloadToken, retainExistingSession)
+    val connectionError = connection.failed
+    val currentSession = connection.session
     val challengeController = remember(videoId, sessionCookie, reloadToken) { CommentChallengeController() }
     DisposableEffect(challengeController) { onDispose { challengeController.cancel() } }
     val commentPostRepository = remember(sessionCookie, challengeController) {
@@ -556,6 +518,9 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
             }
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { videoGeometry = videoSize }
             override fun onRepeatModeChanged(newRepeatMode: Int) { repeatMode = newRepeatMode }
+            override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
+                if (!interaction.state.value.boosting) speed = playbackParameters.speed
+            }
             override fun onPlayerError(failure: PlaybackException) {
                 commentPlayback?.abandon()
                 buffering = false
@@ -603,17 +568,19 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(player, progress, isLive, playing, buffering, minimized, inPictureInPicture) {
+    LaunchedEffect(player, lifecycle, progress, isLive, playing, buffering, minimized, inPictureInPicture) {
         val pollIntervalMs = if (minimized || inPictureInPicture) 350L else 150L
-        while (!player.isReleased) {
-            if (isLive) progress.position = liveMediaPosition()
-            else {
-                progress.position = player.currentPosition.coerceAtLeast(0)
-                progress.bufferedPosition = player.bufferedPosition.coerceAtLeast(0)
-                progress.duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (!player.isReleased) {
+                if (isLive) progress.position = liveMediaPosition()
+                else {
+                    progress.position = player.currentPosition.coerceAtLeast(0)
+                    progress.bufferedPosition = player.bufferedPosition.coerceAtLeast(0)
+                    progress.duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
+                }
+                if (!playing && !buffering) break
+                delay(pollIntervalMs)
             }
-            if (!playing && !buffering) break
-            delay(pollIntervalMs)
         }
     }
     LaunchedEffect(minimized, inPictureInPicture) {
@@ -760,123 +727,15 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         )
     }
     if (!minimized && !inPictureInPicture) CommentChallengeDialog(challengeController)
-    if (!isLive && !minimized && !inPictureInPicture && panel == PlayerPanel.Speed) AlertDialog(onDismissRequest = { panel = null },
-        title = { Text("播放速度") }, text = {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                (1..8).map { it * 0.25f }.forEach { value ->
-                    FilterChip(speed == value, { changeSpeed(value); panel = null },
-                        label = { Text("${String.format(Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.')}×") })
-                }
-            }
-        }, confirmButton = { TextButton(onClick = { changeSpeed(1f); panel = null }) { Text("默认速度") } },
-        dismissButton = { TextButton(onClick = { panel = null }) { Text("取消") } })
-    else panel?.takeUnless { minimized || inPictureInPicture }?.let { currentPanel ->
-        ModalBottomSheet(onDismissRequest = { panel = null },
-            sheetState = rememberBottomSheetState(
-                initialValue = SheetValue.Hidden,
-                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-            ),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
-            Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(currentPanel.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { panel = null }) { Text("完成") }
-                }
-                when (currentPanel) {
-                    PlayerPanel.More -> {
-                        val total = if (!isLive) 5 else 4
-                        io.ericlee.niconeko.ui.components.SegmentedCardGroup {
-                            PlayerSettingRow(0, total, "选择画质", if (quality == 0) "自动" else "最高 ${quality}p", NicoSymbol.Tv) { panel = PlayerPanel.Quality }
-                            PlayerSettingRow(1, total, "画面比例", fit.label, NicoSymbol.Tune) { panel = PlayerPanel.Fit }
-                            PlayerSettingRow(2, total, "弹幕设置", if (danmaku.enabled) "已开启" else "已关闭", NicoSymbol.Comment) { panel = PlayerPanel.Danmaku }
-                            PlayerSettingRow(3, total, "定时暂停", if (sleepMinutes == 0) "关闭" else "$sleepMinutes 分钟", NicoSymbol.WatchLater) { panel = PlayerPanel.Timer }
-                            if (!isLive) PlayerSettingRow(4, total, "播放顺序", if (repeatMode == Player.REPEAT_MODE_ONE) "单曲循环" else "播完暂停", NicoSymbol.Refresh) { panel = PlayerPanel.Repeat }
-                        }
-                    }
-                    PlayerPanel.Quality -> {
-                        val heights = (source?.heights.orEmpty() + quality)
-                            .filter { it > 0 && it < Int.MAX_VALUE }.distinct().sortedDescending()
-                        val options = listOf(0) + heights
-                        io.ericlee.niconeko.ui.components.SegmentedCardGroup {
-                            options.forEachIndexed { index, height ->
-                                PlayerOptionRow(
-                                    index = index,
-                                    count = options.size,
-                                    label = if (height == 0) "自动画质" else "最高 ${height}p",
-                                    selected = quality == height,
-                                    onClick = { changeQuality(height); panel = null },
-                                )
-                            }
-                        }
-                    }
-                    PlayerPanel.Fit -> {
-                        val entries = PlayerVideoFit.entries
-                        io.ericlee.niconeko.ui.components.SegmentedCardGroup {
-                            entries.forEachIndexed { index, value ->
-                                PlayerOptionRow(
-                                    index = index,
-                                    count = entries.size,
-                                    label = value.label,
-                                    selected = fit == value,
-                                    onClick = {
-                                        fit = value
-                                        preferences.edit { putString("video_fit", value.name) }
-                                        panel = null
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    PlayerPanel.Danmaku -> {
-                        displayedCommentError?.let { message ->
-                            Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { currentRefresh() }) { Text("重试") }
-                        }
-                        DanmakuSettingsPanel(danmaku, onDanmakuChange)
-                    }
-                    PlayerPanel.Timer -> {
-                        val timers = listOf(0, 15, 30, 60)
-                        io.ericlee.niconeko.ui.components.SegmentedCardGroup {
-                            timers.forEachIndexed { index, minutes ->
-                                PlayerOptionRow(
-                                    index = index,
-                                    count = timers.size,
-                                    label = if (minutes == 0) "关闭" else "$minutes 分钟后暂停",
-                                    selected = sleepMinutes == minutes,
-                                    onClick = {
-                                        session.setSleepTimer(minutes)
-                                        panel = null
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    PlayerPanel.Repeat -> {
-                        val modes = listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE)
-                        io.ericlee.niconeko.ui.components.SegmentedCardGroup {
-                            modes.forEachIndexed { index, mode ->
-                                PlayerOptionRow(
-                                    index = index,
-                                    count = modes.size,
-                                    label = if (mode == Player.REPEAT_MODE_ONE) "单曲循环" else "播完暂停",
-                                    selected = repeatMode == mode,
-                                    onClick = {
-                                        repeatMode = mode
-                                        if (!player.isReleased) player.repeatMode = mode
-                                        preferences.edit { putInt("repeat_mode", mode) }
-                                        panel = null
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    PlayerPanel.Speed -> Unit
-                }
-                Spacer(Modifier.height(20.dp))
-            }
-        }
-    }
+    PlayerSettingsSheet(panel, { panel = it }, isLive, minimized, inPictureInPicture,
+        speed, ::changeSpeed, quality, source?.heights.orEmpty(), ::changeQuality,
+        fit, { value -> fit = value; preferences.edit { putString("video_fit", value.name) } },
+        danmaku, onDanmakuChange, displayedCommentError, { currentRefresh() },
+        sleepMinutes, session::setSleepTimer, repeatMode, { mode ->
+            repeatMode = mode
+            if (!player.isReleased) player.repeatMode = mode
+            preferences.edit { putInt("repeat_mode", mode) }
+        })
 
 }
 
@@ -898,62 +757,4 @@ internal fun rememberPictureInPictureMode(): Boolean {
         onDispose { activity?.removeOnPictureInPictureModeChangedListener(listener) }
     }
     return active
-}
-
-
-private enum class PlayerPanel(val label: String) {
-    More("播放设置"), Speed("播放速度"), Quality("选择画质"), Fit("画面比例"), Danmaku("弹幕设置"), Timer("定时暂停"), Repeat("播放顺序"),
-}
-
-@Composable
-private fun PlayerSettingRow(index: Int, count: Int, title: String, value: String, icon: NicoSymbol, onClick: () -> Unit) {
-    io.ericlee.niconeko.ui.components.SegmentedCardItem(
-        index = index,
-        count = count,
-        onClick = onClick,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(36.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    NicoIcon(icon, modifier = Modifier.size(18.dp))
-                }
-            }
-            Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            Text(value, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun PlayerOptionRow(index: Int, count: Int, label: String, selected: Boolean, onClick: () -> Unit) {
-    io.ericlee.niconeko.ui.components.SegmentedCardItem(
-        index = index,
-        count = count,
-        onClick = onClick,
-        containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            RadioButton(selected = selected, onClick = null)
-        }
-    }
 }

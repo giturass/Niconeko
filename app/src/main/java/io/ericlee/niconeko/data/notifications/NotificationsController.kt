@@ -26,7 +26,7 @@ data class NotificationsState(
 class NotificationsController(
     private val scope: CoroutineScope,
     private val source: NotificationSource,
-    private val onReceived: (String, List<NotificationItem>) -> Unit = { _, _ -> },
+    private val onReceived: (String, Long, List<NotificationItem>) -> Unit = { _, _, _ -> },
 ) {
     private val mutableState = MutableStateFlow(NotificationsState())
     val state = mutableState.asStateFlow()
@@ -169,7 +169,7 @@ class NotificationsController(
                     runCatching { java.time.OffsetDateTime.parse(it.createdAt).toInstant().toEpochMilli() }.getOrDefault(Long.MIN_VALUE)
                 }
                 mutableState.value = state.value.copy(items = items.take(2_000), hasMore = nextOffset != null, requiresLogin = false)
-                onReceived(requestedUser, page.items)
+                onReceived(requestedUser, revision, page.items)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (accountEpoch == epoch && operation == pageGeneration) mutableState.value = state.value.copy(
@@ -199,7 +199,7 @@ class NotificationsController(
                 if (accountEpoch != epoch) return@launch
                 val updated = item.copy(read = true)
                 mutableState.value = state.value.copy(items = state.value.items.map { if (it.id == id) updated else it })
-                onReceived(requestedUser, listOf(updated))
+                onReceived(requestedUser, revision, listOf(updated))
                 bellGeneration += 1
                 bellJob?.cancel()
                 bellJob = null

@@ -12,6 +12,19 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NotificationsControllerTest {
+    @Test fun `deliveries include the confirmed account revision for asynchronous persistence`() = runTest {
+        val received = mutableListOf<Pair<String, Long>>()
+        val source = FakeSource()
+        val controller = NotificationsController(backgroundScope, source) { id, revision, _ -> received += id to revision }
+        activate(controller); runCurrent()
+        assertTrue(received.isNotEmpty())
+        assertTrue(received.all { it == ("1" to 1L) })
+        received.clear()
+        controller.accountChanged("1", 2); runCurrent()
+        assertTrue(received.isNotEmpty())
+        assertTrue(received.all { it == ("1" to 2L) })
+    }
+
     @Test fun `read acknowledgement rejection exposes login and preserves unread state`() = runTest {
         val source = FakeSource().apply {
             markResult = { _, _ -> throw NotificationsException("登录已失效，请重新登录。", requiresLogin = true) }
@@ -67,7 +80,7 @@ class NotificationsControllerTest {
                 else NotificationPage(listOf(item("second")), null) }
             bellResult = { session -> if (session == "session-A") withContext(NonCancellable) { oldBell.await() } else false }
         }
-        val controller = NotificationsController(backgroundScope, source) { id, items -> received += id to items }
+        val controller = NotificationsController(backgroundScope, source) { id, _, items -> received += id to items }
         activate(controller); runCurrent()
         source.session = "session-B"
         controller.accountChanged("2", 2); runCurrent()
@@ -192,7 +205,7 @@ class NotificationsControllerTest {
             pageResult = { _, _ -> if (++requests == 1) withContext(NonCancellable) { late.await() }
                 else NotificationPage(listOf(item("resumed")), null) }
         }
-        val controller = NotificationsController(backgroundScope, source) { _, items -> received += items.map { it.id } }
+        val controller = NotificationsController(backgroundScope, source) { _, _, items -> received += items.map { it.id } }
         activate(controller); runCurrent()
         controller.select(false)
         assertFalse(controller.state.value.loading)
@@ -209,7 +222,7 @@ class NotificationsControllerTest {
         val confirmed = CompletableDeferred<Unit>()
         val received = mutableListOf<NotificationItem>()
         val source = FakeSource().apply { markResult = { _, _ -> confirmed.await() } }
-        val controller = NotificationsController(backgroundScope, source) { _, items -> received += items }
+        val controller = NotificationsController(backgroundScope, source) { _, _, items -> received += items }
         activate(controller); runCurrent()
         received.clear()
         controller.markRead("first"); controller.markRead("first"); runCurrent()
@@ -251,7 +264,7 @@ class NotificationsControllerTest {
         val source = FakeSource().apply {
             markResult = { _, _ -> if (++requests == 1) withContext(NonCancellable) { late.await() } }
         }
-        val controller = NotificationsController(backgroundScope, source) { _, items -> received += items }
+        val controller = NotificationsController(backgroundScope, source) { _, _, items -> received += items }
         activate(controller); runCurrent()
         received.clear()
         controller.markRead("first"); runCurrent()
@@ -272,7 +285,7 @@ class NotificationsControllerTest {
         val late = CompletableDeferred<Unit>()
         val received = mutableListOf<Pair<String, List<NotificationItem>>>()
         val source = FakeSource().apply { markResult = { _, _ -> withContext(NonCancellable) { late.await() } } }
-        val controller = NotificationsController(backgroundScope, source) { id, items -> received += id to items }
+        val controller = NotificationsController(backgroundScope, source) { id, _, items -> received += id to items }
         activate(controller); runCurrent()
         controller.markRead("first"); runCurrent()
         source.session = "session-B"

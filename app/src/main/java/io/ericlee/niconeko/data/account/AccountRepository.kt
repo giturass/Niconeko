@@ -4,6 +4,7 @@ import android.content.Context
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -27,6 +28,7 @@ data class AccountState(
 class AccountRepository internal constructor(
     private val store: SessionStore,
     private val service: AccountService = AccountService(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     constructor(context: Context) : this(EncryptedSessionStore(context))
 
@@ -57,7 +59,7 @@ class AccountRepository internal constructor(
             generation
         }
         try {
-            withContext(Dispatchers.IO) {
+            withContext(ioDispatcher) {
                 val (candidate, expectedUserId) = synchronized(lock) {
                     job.ensureActive()
                     if (operation != generation) return@withContext
@@ -103,7 +105,7 @@ class AccountRepository internal constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            synchronized(lock) {
+            withContext(ioDispatcher) { synchronized(lock) {
                 if (operation == generation) {
                     if (error is SessionRejected && session == null && switchTo == null) {
                         savedSession = null
@@ -120,7 +122,7 @@ class AccountRepository internal constructor(
                         })
                     }
                 }
-            }
+            } }
         } finally {
             synchronized(lock) {
                 if (operation == generation) {
@@ -159,21 +161,43 @@ class AccountRepository internal constructor(
     }
 
     /** Removes only the current credential without invalidating any other saved account. */
-    fun logout() = synchronized(lock) {
-        generation += 1
-        activeJob?.cancel()
-        activeJob = null
+    suspend fun logout() = coroutineScope {
+        val job = currentCoroutineContext().job
+        val operation = synchronized(lock) {
+            generation += 1
+            activeJob?.cancel()
+            activeJob = job
+            mutableState.value = mutableState.value.copy(loading = true, error = null)
+            generation
+        }
         try {
-            restore()
-            val updated = SessionSnapshot(snapshot.accounts.filterNot { it.account.userId == snapshot.activeUserId })
-            persist(updated)
-            snapshot = updated
-            savedSession = null
-            mutableState.value = AccountState(revision = mutableState.value.revision + 1,
-                savedAccounts = snapshot.metadata())
+            withContext(ioDispatcher) {
+                synchronized(lock) {
+                    job.ensureActive()
+                    if (operation != generation) return@synchronized
+                    restore()
+                    val updated = SessionSnapshot(snapshot.accounts.filterNot { it.account.userId == snapshot.activeUserId })
+                    persist(updated)
+                    snapshot = updated
+                    savedSession = null
+                    mutableState.value = AccountState(revision = mutableState.value.revision + 1,
+                        savedAccounts = snapshot.metadata())
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
-            mutableState.value = mutableState.value.copy(loading = false,
-                error = "本机登录凭据未能删除，请检查存储空间后重试退出登录。")
+            synchronized(lock) {
+                if (operation == generation) mutableState.value = mutableState.value.copy(
+                    error = "本机登录凭据未能删除，请检查存储空间后重试退出登录。")
+            }
+        } finally {
+            synchronized(lock) {
+                if (operation == generation) {
+                    activeJob = null
+                    mutableState.value = mutableState.value.copy(loading = false)
+                }
+            }
         }
     }
 }

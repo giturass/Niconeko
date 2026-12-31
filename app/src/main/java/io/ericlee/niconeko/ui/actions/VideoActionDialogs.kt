@@ -46,7 +46,7 @@ internal fun FavoritePickerSheet(
                 TextButton(onClick = onRetry, enabled = !busy) { Text("重新读取收藏夹") }
             }
             if (!state.loading && state.error == null && state.lists.isEmpty()) {
-                Text("账号还没有收藏夹，可以在下方新建。", style = MaterialTheme.typography.bodyMedium)
+                Text("暂无收藏夹", style = MaterialTheme.typography.bodyMedium)
             }
             state.lists.forEach { list ->
                 val checked = list.id in state.memberships
@@ -62,7 +62,7 @@ internal fun FavoritePickerSheet(
                         Checkbox(checked = checked, onCheckedChange = null, enabled = !busy && state.error == null)
                         Column(Modifier.weight(1f)) {
                             Text(list.name, style = MaterialTheme.typography.bodyLarge)
-                            Text("${if (list.isPublic) "公开" else "私密"} · ${if (checked) "已收藏 · 点击移出" else "点击收藏到此收藏夹"}",
+                            Text(if (list.isPublic) "公开" else "私密",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -94,8 +94,6 @@ internal fun FavoritePickerSheet(
             } else {
                 TextButton(onClick = { creating = true }, enabled = !busy) { Text("新建收藏夹") }
             }
-            Text("勾选状态以 Niconico 服务返回为准。", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("完成") }
         }
     }

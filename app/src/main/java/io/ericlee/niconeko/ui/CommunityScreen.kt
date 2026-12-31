@@ -130,13 +130,24 @@ internal fun ActivityScreen(model: NicoViewModel, settings: AppSettings, transla
             item(span = { GridItemSpan(maxLineSpan) }) { PageHeader("动态") }
             if (!account.hasSession || state.requiresLogin) item(span = { GridItemSpan(maxLineSpan) }) {
                 EmptyPanel(NicoSymbol.Activity, if (state.requiresLogin) "登录已失效" else "登录后查看关注动态",
-                    state.error ?: account.error ?: "在 Niconico 关注的创作者发布视频后，会显示在这里。") {
+                    state.error ?: account.error.orEmpty()) {
                     Button(onClick = onLogin) { Text("登录 Niconico") }
                 }
             } else {
                 if (followedLive.programs.isNotEmpty() && !followedLive.requiresLogin) {
                     item(key = "followed_live_strip", span = { GridItemSpan(maxLineSpan) }, contentType = { "followed_live_strip" }) {
                         FollowedLiveStrip(programs = followedLive.programs, onOpenLive = onOpenLive)
+                    }
+                }
+                followedLive.error?.let { error ->
+                    item(key = "followed_live_error", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(error, color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = if (followedLive.requiresLogin) onLogin else model::resumeFollowedLive) {
+                                Text(if (followedLive.requiresLogin) "登录" else "重试")
+                            }
+                        }
                     }
                 }
                 items(state.activities, key = { it.id }, contentType = { "activity_card" }) { activity ->

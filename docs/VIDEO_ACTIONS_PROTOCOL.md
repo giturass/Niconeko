@@ -18,6 +18,8 @@
 
 `videoId/watchId` 是 `sm9` 等视频编号，`itemId/itemIds` 是服务端为账号列表条目分配的数值编号，不能混用。取消操作先读取完整对应列表，然后删除匹配视频的所有官方条目。收藏按钮支持多个收藏夹，不创建伪本机列表，也不将“sampleItems 中未出现”判为未收藏。
 
+频道 watch 链接也可能使用数字别名。点赞状态允许官方 watch 响应把该数字编号映射为 `so` 编号，必须同时由 `data.client.watchId` 确认；普通视频编号仍须完全匹配。数字别名的点赞写入先用同一账号读取并确认规范编号，再将 `so` 编号传给点赞接口；映射不完整时不发出写入。收藏和稍后看继续按各自接口的 watchId 查询与写入。
+
 删除收藏夹使用列表本身的地址，不使用 `/items`，也不把稍后看 / deflist 标识传给收藏夹删除接口。操作前界面显示真实收藏夹名称并确认；删除移除官方账号的整个列表及其收藏条目，不删除对应投稿视频。只能从已加载的收藏夹选择器或“我的”当前选中夹发起，未登录、列表未知或操作进行中不得发出重复写请求。
 
 协议参考采用固定提交：MintWatch [`95f56339d2ec7b83a362c50cefc31ff3ca3f0d07`](https://github.com/castella-cake/mintwatch/tree/95f56339d2ec7b83a362c50cefc31ff3ca3f0d07) 的 `utils/apis/likes.ts`、`mylist.ts`、`watchLater.ts` 和响应类型；NiconicoToolkit [`af92b1864b3c385bc4b0cf211181eaede0441cca`](https://github.com/tor4kichi/NiconicoToolkit/tree/af92b1864b3c385bc4b0cf211181eaede0441cca) 的 `Likes/LikesClient.cs`、`Mylist/LoginUser/LoginUserMylistSubClient.cs`、`GetMylistItemsResponse.cs`、`WatchAfterItemsResponse.cs`、`Video/Watch/WatchPageResponse.cs`。应用独立实现 Kotlin 网络层。

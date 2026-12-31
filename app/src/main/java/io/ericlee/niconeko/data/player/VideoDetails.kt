@@ -3,7 +3,7 @@ package io.ericlee.niconeko.data.player
 import io.ericlee.niconeko.data.Creator
 import io.ericlee.niconeko.data.CreatorType
 import io.ericlee.niconeko.data.Video
-import io.ericlee.niconeko.data.videoIdPattern
+import io.ericlee.niconeko.data.canonicalVideoId
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -51,10 +51,7 @@ internal data class VideoDetails(
 
 internal fun parseVideoDetails(data: JsonObject?, requestedId: String): VideoDetails? {
     val video = data?.get("video") as? JsonObject ?: return null
-    val canonicalId = video.text("id")?.takeIf { videoIdPattern.matches(it) } ?: return null
-    val alias = requestedId.all(Char::isDigit) && canonicalId.startsWith("so") &&
-        (data["client"] as? JsonObject)?.text("watchId") == canonicalId
-    if (canonicalId != requestedId && !alias) return null
+    val canonicalId = canonicalVideoId(data, requestedId) ?: return null
     val tagItems = (data["tag"] as? JsonObject)?.get("items") as? JsonArray
     val tags = tagItems?.let { items ->
         items.mapNotNull { (it as? JsonObject)?.text("name")?.trim()?.takeIf(String::isNotBlank) }

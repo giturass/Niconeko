@@ -3,6 +3,7 @@ package io.ericlee.niconeko.data.actions
 import io.ericlee.niconeko.data.readBoundedString
 
 import io.ericlee.niconeko.data.ClientIdentity
+import io.ericlee.niconeko.data.canonicalVideoId
 import io.ericlee.niconeko.data.NetworkClient
 import io.ericlee.niconeko.data.account.AccountCookieJar
 import java.io.IOException
@@ -127,8 +128,9 @@ class VideoActionRepository(
     override suspend fun setLike(videoId: String, desired: Boolean): Boolean {
         validateVideoId(videoId)
         val account = account()
+        val id = if (videoId.all { it in '0'..'9' }) account.likeState(videoId).canonicalId else videoId
         account.write(account.api("v1/users/me/likes/items").newBuilder()
-            .addQueryParameter("videoId", videoId).build(), desired, videoId)
+            .addQueryParameter("videoId", id).build(), desired, videoId)
         return desired
     }
 
@@ -307,7 +309,9 @@ class VideoActionRepository(
             return rememberPresence(videoId, false)
         }
 
-        suspend fun likeStatus(videoId: String): Boolean {
+        suspend fun likeStatus(videoId: String): Boolean = likeState(videoId).liked
+
+        suspend fun likeState(videoId: String): WatchLikeState {
             val url = watchBase.newBuilder().addPathSegments("api/watch/v3/$videoId")
                 .addQueryParameter("actionTrackId", "${ClientIdentity.NAME}_${System.currentTimeMillis()}").build()
             val root = get(url, accept = "*/*")
@@ -317,9 +321,9 @@ class VideoActionRepository(
                 ?: throw VideoActionException("登录已失效，请重新登录后再试。", requiresLogin = true)
             if (!validId(viewer.text("id").orEmpty())) invalidResponse()
             val video = data["video"] as? JsonObject ?: invalidResponse()
-            if (video.text("id") != videoId) invalidResponse()
+            val id = canonicalVideoId(data, videoId) ?: invalidResponse()
             val like = ((video["viewer"] as? JsonObject)?.get("like") as? JsonObject) ?: invalidResponse()
-            return like.boolean("isLiked") ?: invalidResponse()
+            return WatchLikeState(id, like.boolean("isLiked") ?: invalidResponse())
         }
 
         suspend fun findItems(path: String, container: String, videoId: String): List<String> {
@@ -403,6 +407,8 @@ class VideoActionRepository(
         }
     }
 }
+
+private data class WatchLikeState(val canonicalId: String, val liked: Boolean)
 
 private data class ItemMatches(val ids: List<String>, val complete: Boolean, val watchIds: Set<String> = emptySet()) {
     fun knownPresence(): Boolean {

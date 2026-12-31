@@ -71,10 +71,11 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     private val socialController = AccountSocialController(viewModelScope, AccountSocialService())
     private val systemNotifications = SystemNotifications(application)
     private val notificationsController = NotificationsController(viewModelScope,
-        NotificationsRepository(accountRepository::sessionCookie)) { userId, items ->
-        systemNotifications.deliver(userId, items.map {
+        NotificationsRepository(accountRepository::sessionCookie)) { userId, revision, items ->
+        val messages = items.map {
             SystemNotificationMessage(it.id, it.title, it.body, unread = !it.read)
-        })
+        }
+        viewModelScope.launch { systemNotifications.deliver(userId, revision, messages) }
     }
     private val liveController = LiveFeedController(viewModelScope, LiveDiscoveryRepository(), accountRepository::sessionCookie)
     private val recommendationsController = RecommendationsController(viewModelScope,
@@ -301,11 +302,11 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissSocialActionError() = socialRelationsController.dismissActionError()
     fun cancelSocialRelations() = socialRelationsController.cancelFetches()
     fun notificationsAllowed(): Boolean = systemNotifications.permissionAvailable()
-    fun onNotificationPermissionChanged() = systemNotifications.permissionChanged()
+    fun onNotificationPermissionChanged() { viewModelScope.launch { systemNotifications.permissionChanged() } }
     fun setNotificationsForeground(active: Boolean) {
         systemNotifications.foregroundActive(active)
         notificationsController.foregroundActive(active)
-        if (active) systemNotifications.permissionChanged()
+        if (active) onNotificationPermissionChanged()
     }
     fun selectNotifications(active: Boolean) {
         val snapshot = account.value
@@ -321,7 +322,7 @@ class NicoViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun logout() {
         accountJob?.cancel()
-        accountRepository.logout()
+        accountJob = viewModelScope.launch { accountRepository.logout() }
     }
     fun activatePage(page: AppPage) {
         activePage = page

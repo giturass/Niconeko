@@ -1,7 +1,6 @@
 package io.ericlee.niconeko.ui.player
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -120,6 +119,7 @@ private fun CommentListItem(
 ) {
     val nonTranslatable = remember(comment.body) { isNonTranslatableComment(comment.body) }
     val activeTranslationModel = if (translateComments && !nonTranslatable) translationModel else null
+    val cacheRevision = activeTranslationModel?.cacheRevision?.collectAsStateWithLifecycle()?.value
     val translationOutcome = if (activeTranslationModel != null) {
         val initial = remember(comment.body, activeTranslationModel) {
             activeTranslationModel.peekCached(comment.body) to null
@@ -130,7 +130,7 @@ private fun CommentListItem(
                 .distinctUntilChanged()
         }.collectAsStateWithLifecycle(initialValue = initial).value
     } else null
-    LaunchedEffect(comment.body, activeTranslationModel) {
+    LaunchedEffect(comment.body, activeTranslationModel, cacheRevision) {
         if (activeTranslationModel != null && translationOutcome?.first == null) {
             activeTranslationModel.translateComment(comment.body)
         }

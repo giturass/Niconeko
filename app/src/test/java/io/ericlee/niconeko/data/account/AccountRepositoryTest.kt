@@ -6,6 +6,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -21,6 +26,47 @@ private const val TEST_SESSION_2 = "user_session_456_second_test"
 private const val PROFILE = """{"meta":{"status":200},"data":{"userId":"123","nickname":"测试用户","hasPremiumOrStrongerRights":true,"icons":{"urls":{"150x150":"https://secure-dcdn.cdn.nimg.jp/nicoaccount/usericon/0/123.jpg"}}}}"""
 
 class AccountRepositoryTest {
+    @Test fun `logout persistence runs off the calling thread`() = runBlocking {
+        val caller = Thread.currentThread()
+        var value: String? = SessionSnapshotCodec.encode(SessionSnapshot(
+            listOf(StoredAccount(SavedAccount("123", "测试用户", null), TEST_SESSION)), "123"))
+        var clearedOn: Thread? = null
+        val store = object : SessionStore {
+            override fun read() = value
+            override fun write(session: String) { value = session }
+            override fun clear() { clearedOn = Thread.currentThread(); value = null }
+        }
+        val repository = AccountRepository(store)
+        repository.logout()
+        assertNull(value)
+        assertNotNull(clearedOn)
+        assertNotEquals(caller, clearedOn)
+        assertFalse(repository.state.value.loading)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun `canceling queued logout preserves saved accounts and never touches storage`() = runTest {
+        val saved = SessionSnapshotCodec.encode(SessionSnapshot(
+            listOf(StoredAccount(SavedAccount("123", "测试用户", null), TEST_SESSION)), "123"))
+        var reads = 0
+        var value: String? = saved
+        val store = object : SessionStore {
+            override fun read(): String? { reads++; return value }
+            override fun write(session: String) { value = session }
+            override fun clear() { value = null }
+        }
+        val repository = AccountRepository(store, ioDispatcher = StandardTestDispatcher(testScheduler))
+        val pending = launch(start = CoroutineStart.UNDISPATCHED) { repository.logout() }
+        assertTrue(repository.state.value.loading)
+        repository.cancelPending()
+        runCurrent()
+        pending.join()
+        assertEquals(saved, value)
+        assertEquals(0, reads)
+        assertFalse(repository.state.value.loading)
+        assertNull(repository.state.value.error)
+    }
+
     @Test fun `multiple verified sessions survive encrypted recreation and switch with their own cookies`() = runBlocking {
         MockWebServer().use { server ->
             val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()

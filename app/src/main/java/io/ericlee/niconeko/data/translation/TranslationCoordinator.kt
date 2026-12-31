@@ -39,6 +39,10 @@ class TranslationCoordinator(
     val clearingCache: StateFlow<Boolean> = mutableClearingCache.asStateFlow()
     private val mutableRevision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = mutableRevision.asStateFlow()
+    private val mutableCacheRevision = MutableStateFlow(0L)
+    val cacheRevision: StateFlow<Long> = mutableCacheRevision.asStateFlow()
+
+    private fun cached(text: String): String? = if (mutableClearingCache.value) null else peekMemory(text)
 
     private val pending = LinkedHashSet<String>()
     private val priorityPending = LinkedHashSet<String>()
@@ -81,14 +85,14 @@ class TranslationCoordinator(
         val existing = flowFor(text)
         if (existing != null) {
             flows[text] = existing
-            val cached = states[text] ?: peekMemory(text)?.let {
+            val cached = states[text] ?: cached(text)?.let {
                 TranslationState(translated = it).also { resolved -> putState(text, resolved) }
             }
             existing.value = cached
             if (flows.size > maxEntries * 2 || retainedFlows.size > maxEntries * 2) pruneUnsubscribedFlows(protectedText = text)
             return existing.asStateFlow()
         }
-        val initial = states[text] ?: peekMemory(text)?.let {
+        val initial = states[text] ?: cached(text)?.let {
             TranslationState(translated = it).also { resolved -> putState(text, resolved) }
         }
         val created = MutableStateFlow(initial)
@@ -108,7 +112,7 @@ class TranslationCoordinator(
             }
             return
         }
-        peekMemory(text)?.let { cached ->
+        cached(text)?.let { cached ->
             update(text, TranslationState(translated = cached))
             return
         }
@@ -120,7 +124,7 @@ class TranslationCoordinator(
         if (!foreground) { rememberPaused(text, false); return }
         if (text.isBlank()) return
         if (states[text] != null || text in activeTexts) return
-        peekMemory(text)?.let { cached ->
+        cached(text)?.let { cached ->
             update(text, TranslationState(translated = cached))
             return
         }
@@ -158,7 +162,7 @@ class TranslationCoordinator(
             }
             val existing = states[text]
             if (existing?.translated != null || existing?.loading == true) continue
-            val cached = peekMemory(text)
+            val cached = cached(text)
             if (cached != null) {
                 update(text, TranslationState(translated = cached))
                 continue
@@ -169,6 +173,7 @@ class TranslationCoordinator(
     }
 
     fun retry(text: String) {
+        if (!foreground) { rememberPaused(text, true); return }
         if (text.isBlank() || states[text]?.loading == true) return
         enqueue(text, priority = true)
     }
@@ -201,8 +206,9 @@ class TranslationCoordinator(
         states.clear()
         retainedFlows.values.forEach { it.get()?.value = null }
         pruneUnsubscribedFlows()
-        mutableRevision.value += 1
         mutableClearingCache.value = true
+        mutableRevision.value += 1
+        mutableCacheRevision.value += 1
         val clearing = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 clearBackingCache()

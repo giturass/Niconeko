@@ -51,11 +51,12 @@ fun TranslatedTitleText(
     delayMillis: Long = 500L,
 ) {
     val translated = if (autoTranslate) {
+        val cacheRevision by translationModel.cacheRevision.collectAsStateWithLifecycle()
         val initial = remember(source, translationModel) { translationModel.peekCached(source) }
         val text by remember(source, translationModel) {
             translationModel.stateFor(source).map { it?.translated }.distinctUntilChanged()
         }.collectAsStateWithLifecycle(initialValue = initial)
-        LaunchedEffect(source, translationModel) {
+        LaunchedEffect(source, translationModel, cacheRevision) {
             if (text == null) {
                 if (delayMillis > 0L) delay(delayMillis) // Flinging past a card should not enqueue work.
                 translationModel.translate(source)

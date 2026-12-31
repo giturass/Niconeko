@@ -23,6 +23,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoActionRepositoryTest {
+    @Test fun `numeric channel like status accepts the canonical watch identity`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(json(watch(true).replace("\"sm9\"", "\"so45005125\"")
+                .replace("\"viewer\":{\"id\":4}", "\"client\":{\"watchId\":\"so45005125\"},\"viewer\":{\"id\":4}")))
+            assertTrue(source(server).statusLike("1747756024"))
+            assertEquals("/api/watch/v3/1747756024", server.takeRequest().requestUrl!!.encodedPath)
+        }
+    }
+
+    @Test fun `numeric channel like writes use canonical id and retain the captured account`() = runBlocking {
+        MockWebServer().use { server ->
+            val captured = AtomicInteger()
+            val repository = source(server) { captured.incrementAndGet(); "user_session_verified" }
+            server.enqueue(json(watch(false).replace("\"sm9\"", "\"so45005125\"")
+                .replace("\"viewer\":{\"id\":4}", "\"client\":{\"watchId\":\"so45005125\"},\"viewer\":{\"id\":4}")))
+            server.enqueue(json("""{"meta":{"status":200}}"""))
+            assertTrue(repository.setLike("1747756024", true))
+            server.takeRequest()
+            val write = server.takeRequest()
+            assertEquals("POST", write.method)
+            assertEquals("so45005125", write.requestUrl!!.queryParameter("videoId"))
+            assertEquals(1, captured.get())
+        }
+    }
+
+    @Test fun `unconfirmed numeric alias never submits a like write`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(json(watch(false).replace("\"sm9\"", "\"so45005125\"")))
+            assertTrue(runCatching { source(server).setLike("1747756024", true) }.exceptionOrNull() is VideoActionException)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun `load state uses authenticated watch like and actual complete lists with one captured identity`() = runBlocking {
         MockWebServer().use { server ->
             val sessions = AtomicInteger()

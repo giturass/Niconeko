@@ -6,7 +6,6 @@ import io.ericlee.niconeko.data.NetworkClient
 
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.coroutines.resume
@@ -16,8 +15,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import okhttp3.Call
 import okhttp3.Callback
@@ -50,7 +47,7 @@ enum class TranslationTarget(
 fun isNonTranslatableComment(text: String): Boolean {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return true
-    val withoutUrls = URL_PATTERN.replace(trimmed, "").trim()
+    val withoutUrls = TRANSLATION_URL_PATTERN.replace(trimmed, "").trim()
     if (withoutUrls.isEmpty()) return true
     return withoutUrls.none { ch -> ch.isLetter() && ch !in "wWｗＷ" }
 }
@@ -76,6 +73,8 @@ class TranslationRepository(
 ) {
     private val cache = TranslationCache(cacheDirectory)
     private val requests = Mutex()
+    private val cacheWrites = Mutex()
+    @Volatile private var cacheRevision = 0L
     @Volatile private var retryAt = 0L
 
     /** Non-blocking memory cache lookup so UI can show cached translations without queueing work. */
@@ -94,6 +93,7 @@ class TranslationRepository(
         texts: List<String>,
         target: TranslationTarget = TranslationTarget.Chinese,
     ): Map<String, String> = withContext(Dispatchers.IO) {
+        val revision = cacheRevision
         val unique = texts.asSequence()
             .filter { it.isNotBlank() && it.length <= MAX_TEXT_LENGTH }
             .distinct()
@@ -106,70 +106,76 @@ class TranslationRepository(
             if (hit != null) results[text] = hit else uncached.add(text)
         }
         if (uncached.isEmpty()) return@withContext results
-        requests.withLock {
-            val remaining = ArrayList<String>(uncached.size)
-            for (text in uncached) {
-                val hit = cache.get(text, target)
-                if (hit != null) results[text] = hit else remaining.add(text)
+        for (chunk in partitionTranslationBatch(uncached)) {
+            if (chunk.size == 1) {
+                results[chunk.first()] = translateText(chunk.first(), target, revision)
+                continue
             }
-            if (remaining.isEmpty()) return@withLock results
-            if (now() < retryAt) {
-                throw TranslationException(
-                    "Bilibili 翻译服务繁忙，请稍后再试。",
-                )
-            }
-            for (chunk in partitionTranslationBatch(remaining)) {
-                if (chunk.size == 1) {
-                    val single = chunk.first()
-                    val translated = buildString {
-                        for (part in splitTranslationText(single)) {
-                            append(if (part.literal) part.text else translatePart(part.text, target))
-                        }
-                    }
-                    cache.put(single, translated, target)
-                    results[single] = translated
-                } else {
-                    val translatedChunk = translateBatchChunk(chunk, target)
-                    for ((source, translated) in translatedChunk) {
-                        cache.put(source, translated, target)
+            val single = requests.withLock {
+                val remaining = chunk.filter { text ->
+                    cache.get(text, target)?.let { results[text] = it; false } ?: true
+                }
+                if (remaining.size == 1) return@withLock remaining.single()
+                if (remaining.isNotEmpty()) {
+                    checkRateLimit()
+                    for ((source, translated) in translateBatchChunk(remaining, target)) {
+                        storeTranslation(source, translated, target, revision)
                         results[source] = translated
                     }
                 }
+                null
             }
-            results
+            if (single != null) results[single] = translateText(single, target, revision)
         }
+        results
     }
 
     suspend fun translate(text: String, target: TranslationTarget): String = withContext(Dispatchers.IO) {
-        if (text.isBlank()) return@withContext text
+        translateText(text, target, cacheRevision)
+    }
+
+    private suspend fun translateText(text: String, target: TranslationTarget, revision: Long): String {
+        if (text.isBlank()) return text
         if (text.length > MAX_TEXT_LENGTH) throw TranslationException("这段内容过长，暂时无法完整翻译，请查看原文。")
-        cache.get(text, target)?.let { return@withContext it }
-        // Recheck after obtaining the permit: repeated concurrent requests share the cached result.
-        requests.withLock {
-            cache.get(text, target)?.let { return@withLock it }
-            if (now() < retryAt) {
-                throw TranslationException(
-                    "Bilibili 翻译服务繁忙，请稍后再试。",
-                )
+        cache.get(text, target)?.let { return it }
+        // Yield the one network slot between paragraphs so a comment send can run next.
+        val translated = buildString {
+            for (part in splitTranslationText(text)) {
+                append(if (part.literal) part.text else requests.withLock {
+                    cache.get(part.text, target) ?: run {
+                        checkRateLimit()
+                        translatePart(part.text, target).also {
+                            storeTranslation(part.text, it, target, revision)
+                        }
+                    }
+                })
             }
-            val translated = buildString {
-                for (part in splitTranslationText(text)) {
-                    append(if (part.literal) part.text else translatePart(part.text, target))
-                }
-            }
-            cache.put(text, translated, target)
-            translated
         }
+        storeTranslation(text, translated, target, revision)
+        return translated
+    }
+
+    private suspend fun storeTranslation(text: String, translated: String, target: TranslationTarget, revision: Long) {
+        cacheWrites.withLock { if (revision == cacheRevision) cache.put(text, translated, target) }
+    }
+
+    private fun checkRateLimit() {
+        if (now() < retryAt) throw TranslationException("Bilibili 翻译服务繁忙，请稍后再试。")
     }
 
     suspend fun clearCache() = withContext(Dispatchers.IO) {
-        requests.withLock { cache.clear() }
+        requests.withLock {
+            cacheWrites.withLock {
+                cacheRevision += 1
+                cache.clear()
+            }
+        }
     }
 
     private suspend fun translatePart(text: String, target: TranslationTarget): String {
-        val originalUrls = URL_PATTERN.findAll(text).map { it.value }.toList()
+        val originalUrls = TRANSLATION_URL_PATTERN.findAll(text).map { it.value }.toList()
         // Nonlinguistic URL-only paragraphs never need a network request.
-        if (URL_PATTERN.replace(text, "").isBlank()) return text
+        if (TRANSLATION_URL_PATTERN.replace(text, "").isBlank()) return text
         val prompt = target.userPromptPrefix + text
         val payload = buildChatPayload(target.systemPrompt, prompt)
         val request = buildChatRequest(payload)
@@ -237,7 +243,7 @@ class TranslationRepository(
         val matched = LinkedHashMap<String, String>(parsed.size)
         for ((index, translated) in parsed) {
             val source = items[index]
-            val urls = URL_PATTERN.findAll(source).map { it.value }.toList()
+            val urls = TRANSLATION_URL_PATTERN.findAll(source).map { it.value }.toList()
             if (urls.all { translated.contains(it) }) {
                 matched[source] = translated
             }
@@ -352,170 +358,5 @@ class TranslationRepository(
     }
 }
 
-internal data class TranslationPart(val text: String, val literal: Boolean = false)
 
-/** Keep blank lines and boundary whitespace exactly, avoid cutting a URL or surrogate pair. */
-internal fun splitTranslationText(text: String, limit: Int = 1400): List<TranslationPart> {
-    require(limit > 32)
-    val result = mutableListOf<TranslationPart>()
-    fun paragraph(value: String) {
-        var remaining = value
-        while (remaining.isNotEmpty()) {
-            val leading = remaining.takeWhile(Char::isWhitespace)
-            if (leading.isNotEmpty()) {
-                result += TranslationPart(leading, literal = true)
-                remaining = remaining.drop(leading.length)
-                if (remaining.isEmpty()) break
-            }
-            var end = minOf(limit, remaining.length)
-            if (end < remaining.length) {
-                val boundary = remaining.substring(0, end).indexOfLast { it.isWhitespace() || it in "。！？.!?" }
-                if (boundary >= limit / 2) end = boundary + 1
-                val url = URL_PATTERN.findAll(remaining).firstOrNull { it.range.first < end && it.range.last >= end }
-                if (url != null) end = if (url.range.first > 0) url.range.first else url.range.last + 1
-                if (end > 1 && end < remaining.length && remaining[end - 1].isHighSurrogate() && remaining[end].isLowSurrogate()) end--
-            }
-            val part = remaining.take(end)
-            val trimmed = part.trimEnd()
-            if (trimmed.isNotEmpty()) result += TranslationPart(trimmed)
-            if (trimmed.length < part.length) result += TranslationPart(part.drop(trimmed.length), literal = true)
-            remaining = remaining.drop(end)
-        }
-    }
-    var start = 0
-    for (breaks in PARAGRAPH_BREAK_PATTERN.findAll(text)) {
-        paragraph(text.substring(start, breaks.range.first))
-        result += TranslationPart(breaks.value, literal = true)
-        start = breaks.range.last + 1
-    }
-    paragraph(text.substring(start))
-    return result
-}
-
-@Serializable
-private data class CacheEntry(val source: String, val translated: String)
-
-private val URL_PATTERN = Regex("https?://[^\\s<>]+")
-private val PARAGRAPH_BREAK_PATTERN = Regex("(?:\\r\\n|\\r|\\n){2,}")
 private val BATCH_LINE_PATTERN = Regex("^\\[(\\d+)]\\s*(.+)$")
-private const val HEX_CHARS = "0123456789abcdef"
-private const val MAX_DISK_CACHE_BYTES = 4L * 1024L * 1024L
-
-/** A recoverable disk cache; translation remains usable when storage is unavailable. */
-internal class TranslationCache(private val directory: File, private val maxEntries: Int = 1024) {
-    private val memoryLock = Any()
-    private val diskLock = Any()
-    private val memory = LinkedHashMap<String, String>(32, 0.75f, true)
-    private var diskIndex: LinkedHashMap<String, Long>? = null
-    private var diskTotalBytes = 0L
-    private val json = Json { ignoreUnknownKeys = true }
-
-    private fun memoryKey(source: String, target: TranslationTarget): String =
-        "index-translate-v1\n${target.cachePrefix}\n$source"
-
-    private fun key(source: String, target: TranslationTarget): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(memoryKey(source, target).toByteArray(Charsets.UTF_8))
-        val chars = CharArray(digest.size * 2)
-        for (index in digest.indices) {
-            val value = digest[index].toInt() and 0xFF
-            chars[index * 2] = HEX_CHARS[value ushr 4]
-            chars[index * 2 + 1] = HEX_CHARS[value and 0x0F]
-        }
-        return String(chars)
-    }
-
-    /** Non-blocking O(1) memory lookup; never contends with disk I/O so UI/danmaku stay stutter-free. */
-    fun peekMemory(source: String, target: TranslationTarget = TranslationTarget.Chinese): String? =
-        synchronized(memoryLock) { memory[memoryKey(source, target)] }
-
-    fun get(source: String, target: TranslationTarget = TranslationTarget.Chinese): String? {
-        val mKey = memoryKey(source, target)
-        synchronized(memoryLock) { memory[mKey] }?.let { return it }
-        val fileName = key(source, target) + ".json"
-        val translated = synchronized(diskLock) {
-            // Fast negative check when the disk index is already loaded to avoid stat syscalls.
-            val knownIndex = diskIndex
-            if (knownIndex != null && fileName !in knownIndex) return@synchronized null
-            val file = File(directory, fileName)
-            val entry = runCatching {
-                if (!file.isFile || file.length() > 256_000) return@synchronized null
-                json.decodeFromString<CacheEntry>(file.readText())
-            }.getOrNull() ?: return@synchronized null
-            if (entry.source != source || entry.translated.isBlank()) return@synchronized null
-            knownIndex?.get(fileName)
-            entry.translated
-        } ?: return null
-        synchronized(memoryLock) {
-            memory[mKey] = translated
-            trimMemoryLocked()
-        }
-        return translated
-    }
-
-    fun put(source: String, translated: String, target: TranslationTarget = TranslationTarget.Chinese) {
-        val mKey = memoryKey(source, target)
-        synchronized(memoryLock) {
-            memory[mKey] = translated
-            trimMemoryLocked()
-        }
-        synchronized(diskLock) {
-            runCatching {
-                directory.mkdirs()
-                val digest = key(source, target)
-                val fileName = "$digest.json"
-                val file = File(directory, fileName)
-                val temporary = File(directory, "$digest.tmp")
-                val encoded = json.encodeToString(CacheEntry(source, translated))
-                temporary.writeText(encoded)
-                if (!temporary.renameTo(file)) {
-                    temporary.delete()
-                    return
-                }
-                val size = file.length()
-                val index = ensureDiskIndexLocked()
-                index.remove(fileName)?.let { previous -> diskTotalBytes = (diskTotalBytes - previous).coerceAtLeast(0L) }
-                index[fileName] = size
-                diskTotalBytes += size
-                while (index.size > maxEntries || diskTotalBytes > MAX_DISK_CACHE_BYTES) {
-                    val oldest = index.keys.firstOrNull() ?: break
-                    val oldestSize = index.remove(oldest) ?: 0L
-                    diskTotalBytes = (diskTotalBytes - oldestSize).coerceAtLeast(0L)
-                    File(directory, oldest).delete()
-                }
-            }
-        }
-    }
-
-    fun clear() {
-        synchronized(memoryLock) {
-            memory.clear()
-        }
-        synchronized(diskLock) {
-            diskIndex = null
-            diskTotalBytes = 0L
-            directory.listFiles()?.forEach { it.delete() }
-        }
-    }
-
-    private fun ensureDiskIndexLocked(): LinkedHashMap<String, Long> {
-        diskIndex?.let { return it }
-        val loaded = LinkedHashMap<String, Long>(32, 0.75f, true)
-        var total = 0L
-        directory.listFiles()
-            ?.filter { it.isFile && it.extension == "json" }
-            ?.sortedBy { it.lastModified() }
-            ?.forEach { file ->
-                val size = file.length()
-                loaded[file.name] = size
-                total += size
-            }
-        diskIndex = loaded
-        diskTotalBytes = total
-        return loaded
-    }
-
-    private fun trimMemoryLocked() {
-        while (memory.size > maxEntries) memory.remove(memory.keys.first())
-    }
-}

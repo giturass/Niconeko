@@ -6,11 +6,42 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Assert.*
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TranslationCoordinatorTest {
+    @Test fun `clearing cache never republishes old memory while disk clear is pending`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var memory: String? = "旧译文"
+        val coordinator = TranslationCoordinator(this, { "新译文" }, peekMemory = { memory },
+            clearBackingCache = { gate.await(); memory = null })
+        val observed = coordinator.stateFor("标题")
+        assertEquals("旧译文", observed.value?.translated)
+        coordinator.clearCache()
+        assertEquals(1L, coordinator.cacheRevision.value)
+        coordinator.translate("标题")
+        runCurrent()
+        assertNull(observed.value?.translated)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("新译文", observed.value?.translated)
+        assertEquals(1L, coordinator.cacheRevision.value)
+    }
+
+    @Test fun `retry in background waits for foreground`() = runTest {
+        var calls = 0
+        val coordinator = TranslationCoordinator(this, { calls++; "译文" })
+        coordinator.setForeground(false)
+        coordinator.retry("标题")
+        runCurrent()
+        assertEquals(0, calls)
+        coordinator.setForeground(true)
+        advanceUntilIdle()
+        assertEquals(1, calls)
+    }
+
 
     @Test fun `scoped flows only emit for their own key`() = runTest {
         val coordinator = TranslationCoordinator(

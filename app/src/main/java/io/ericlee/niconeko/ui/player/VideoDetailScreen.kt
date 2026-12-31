@@ -32,7 +32,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
@@ -116,6 +115,7 @@ fun VideoDetailScreen(
         HtmlCompat.fromHtml(displayVideo.description, HtmlCompat.FROM_HTML_MODE_COMPACT).toString().trim()
     }
     val showChinese = autoTranslate
+    val cacheRevision by translationModel.cacheRevision.collectAsStateWithLifecycle()
     var detailsExpanded by rememberSaveable(video.id) { mutableStateOf(false) }
     var reload by remember(video.id) { mutableIntStateOf(PlaybackService.currentReloadToken(video.id)) }
     val commentBridge = remember(video.id, reload, sessionCookie) { PlayerCommentBridge() }
@@ -160,7 +160,7 @@ fun VideoDetailScreen(
     }.collectAsStateWithLifecycle()
     val displayedTitle = if (showChinese) titleState?.translated ?: displayVideo.title else displayVideo.title
 
-    LaunchedEffect(video.id, displayVideo.title, description, showChinese, detailsExpanded) {
+    LaunchedEffect(video.id, displayVideo.title, description, showChinese, detailsExpanded, cacheRevision) {
         if (showChinese) {
             translationModel.translate(displayVideo.title, priority = true)
             if (detailsExpanded && description.isNotBlank()) translationModel.translate(description, priority = true)
@@ -522,10 +522,11 @@ private fun RelatedVideoRow(
     translationModel: TranslationViewModel,
     onClick: () -> Unit,
 ) {
+    val cacheRevision by translationModel.cacheRevision.collectAsStateWithLifecycle()
     val titleState by remember(video.title, translationModel) {
         translationModel.stateFor(video.title)
     }.collectAsStateWithLifecycle()
-    LaunchedEffect(video.id, video.title, showChinese) {
+    LaunchedEffect(video.id, video.title, showChinese, cacheRevision) {
         if (showChinese && video.title.isNotBlank()) translationModel.translate(video.title)
     }
     val displayTitle = if (showChinese) titleState?.translated ?: video.title else video.title
@@ -601,7 +602,8 @@ private fun TranslatedTagsSection(
     onTagClick: (String) -> Unit,
 ) {
     val distinctTags = remember(tags) { tags.distinct() }
-    LaunchedEffect(videoId, distinctTags, showChinese) {
+    val cacheRevision by translationModel.cacheRevision.collectAsStateWithLifecycle()
+    LaunchedEffect(videoId, distinctTags, showChinese, cacheRevision) {
         if (showChinese) distinctTags.forEach(translationModel::translate)
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

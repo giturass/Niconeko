@@ -1,25 +1,62 @@
 package io.ericlee.niconeko.data.translation
 
 import java.io.File
-import java.net.InetAddress
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
-import okhttp3.Dns
-import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.HeldCertificate
 import org.junit.Assert.*
 import org.junit.Test
 
 class TranslationRepositoryTest {
+    @Test fun `outgoing translation runs between long description paragraphs`() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("第一段")).setBodyDelay(250, TimeUnit.MILLISECONDS))
+                server.enqueue(MockResponse().setBody(answer("日本語")))
+                server.enqueue(MockResponse().setBody(answer("第二段")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/"))
+                val description = async(Dispatchers.IO) { repository.translate("最初の段落\n\n次の段落") }
+                server.takeRequest()
+                val outgoing = async(Dispatchers.IO) { repository.translateToJapanese("发送内容") }
+                delay(50)
+                val second = server.takeRequest()
+                assertTrue(second.body.readUtf8().contains("发送内容"))
+                assertEquals("日本語", outgoing.await())
+                assertEquals("第一段\n\n第二段", description.await())
+                assertEquals(3, server.requestCount)
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
+    @Test fun `cache clear cannot be undone by an older multi paragraph request`() = runBlocking {
+        val cache = directory()
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(answer("第一段")).setBodyDelay(250, TimeUnit.MILLISECONDS))
+                server.enqueue(MockResponse().setBody(answer("第二段")))
+                val repository = TranslationRepository(cache, endpoint = server.url("/"))
+                val text = "最初の段落\n\n次の段落"
+                val old = async(Dispatchers.IO) { repository.translate(text) }
+                server.takeRequest()
+                val clearing = async(Dispatchers.IO) { repository.clearCache() }
+                delay(50)
+                clearing.await()
+                assertEquals("第一段\n\n第二段", old.await())
+                assertNull(repository.peekCached(text))
+            }
+        } finally { cache.deleteRecursively() }
+    }
+
     private fun answer(text: String, finish: String = "stop") = buildJsonObject {
         put("choices", buildJsonArray { add(buildJsonObject {
             put("finish_reason", finish)

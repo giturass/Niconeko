@@ -27,10 +27,11 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     )
     val clearingCache: StateFlow<Boolean> = coordinator.clearingCache
     val revision: StateFlow<Long> = coordinator.revision
+    val cacheRevision: StateFlow<Long> = coordinator.cacheRevision
 
     fun stateFor(text: String): StateFlow<TranslationState?> = coordinator.stateFor(text)
 
-    fun peekCached(text: String): String? = repository.peekCached(text)
+    fun peekCached(text: String): String? = if (clearingCache.value) null else repository.peekCached(text)
 
     fun translate(text: String) = coordinator.translate(text, priority = false)
 
