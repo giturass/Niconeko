@@ -26,7 +26,7 @@ internal class PlaybackSessionLifetime(
     }
 
     override fun close() = synchronized(lock) {
-        if (closed) return
+        if (closed) return@synchronized
         closed = true
         try {
             closeLocal()

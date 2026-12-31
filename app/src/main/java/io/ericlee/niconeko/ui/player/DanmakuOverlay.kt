@@ -516,6 +516,18 @@ fun DanmakuOverlay(
     }
 }
 
+@Composable
+private fun DanmakuSlider(
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int = 0,
+    onChange: (Float) -> Unit,
+) {
+    val state = remember(range, steps) { SliderState(value, steps, range) }
+    state.value = value
+    Slider(state = state, onValueChange = onChange)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit) {
@@ -525,15 +537,15 @@ fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) 
             Switch(settings.enabled, { onChange(settings.copy(enabled = it)) })
         }
         Text("透明度 ${(settings.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
-        Slider(settings.opacity, { onChange(settings.copy(opacity = it)) }, valueRange = 0.2f..1f)
+        DanmakuSlider(settings.opacity, 0.2f..1f) { onChange(settings.copy(opacity = it)) }
         Text("字号 ${(settings.textScale * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
-        Slider(settings.textScale, { onChange(settings.copy(textScale = it)) }, valueRange = 0.7f..1.5f)
+        DanmakuSlider(settings.textScale, 0.7f..1.5f) { onChange(settings.copy(textScale = it)) }
         Text("滚动速度 ${(settings.speedScale * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
-        Slider(settings.speedScale, { onChange(settings.copy(speedScale = it)) }, valueRange = 0.5f..1.5f)
+        DanmakuSlider(settings.speedScale, 0.5f..1.5f) { onChange(settings.copy(speedScale = it)) }
         Text("密度 ${(settings.density * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
-        Slider(settings.density, { onChange(settings.copy(density = it)) }, valueRange = 0.1f..1f)
+        DanmakuSlider(settings.density, 0.1f..1f) { onChange(settings.copy(density = it)) }
         Text("显示区域 ${(settings.areaFraction * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
-        Slider(settings.areaFraction, { onChange(settings.copy(areaFraction = it)) }, valueRange = 0.25f..1f, steps = 2)
+        DanmakuSlider(settings.areaFraction, 0.25f..1f, steps = 2) { onChange(settings.copy(areaFraction = it)) }
         Text("弹幕类型", style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             FilterChip(settings.showScroll, { onChange(settings.copy(showScroll = !settings.showScroll)) }, label = { Text("滚动") })

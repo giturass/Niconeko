@@ -121,7 +121,7 @@ private suspend fun Call.awaitJson(loggedIn: Boolean = true): JsonObject = suspe
             response.use {
                 try {
                     if (!it.isSuccessful) throw serviceError(it.code, loggedIn)
-                    val body = it.body ?: invalidResponse()
+                    val body = it.body
                     val maxBytes = 4 * 1024 * 1024L
                     if (body.contentLength() > maxBytes) invalidResponse()
                     val source = body.source()

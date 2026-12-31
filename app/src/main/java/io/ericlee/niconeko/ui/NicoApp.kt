@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -118,8 +119,8 @@ private data class AppPageSnapshot(
 private fun DestinationIcon(
     destination: Destination,
     hasUnread: Boolean,
-    tint: Color = LocalContentColor.current,
     modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
 ) {
     if (destination == Destination.My && hasUnread) BadgedBox(
         badge = {
@@ -582,7 +583,7 @@ fun NicoApp(
             }
             is NotificationAction.OpenWebPage -> {
                 val opened = runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(action.url)))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, action.url.toUri()))
                 }.isSuccess
                 if (!opened) {
                     android.widget.Toast.makeText(context, "没有可打开该链接的应用", android.widget.Toast.LENGTH_SHORT).show()

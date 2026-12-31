@@ -58,7 +58,7 @@ class LiveWebSocketIntegrationTest {
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { stopped.countDown() }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    response?.body?.close()
+                    response?.close()
                     stopped.countDown()
                 }
             }

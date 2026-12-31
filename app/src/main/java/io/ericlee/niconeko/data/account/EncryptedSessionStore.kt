@@ -3,6 +3,7 @@ package io.ericlee.niconeko.data.account
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import io.ericlee.niconeko.data.preferences.commitChanges
 import java.io.IOException
 import java.security.KeyStore
 import java.util.Base64
@@ -31,15 +32,17 @@ internal class EncryptedSessionStore(
             private val preferences = context.applicationContext.getSharedPreferences("niconeko_account", Context.MODE_PRIVATE)
             override fun read(): String? {
                 // The former imported session is discarded, never decrypted or migrated.
-                if (preferences.contains("encrypted_session") && !preferences.edit().remove("encrypted_session").commit()) {
+                if (preferences.contains("encrypted_session") && !preferences.commitChanges { remove("encrypted_session") }) {
                     throw IOException("无法清除旧登录状态，请重试。")
                 }
                 return preferences.getString("email_password_session", null)
             }
             override fun write(value: String?) {
-                val edit = preferences.edit().remove("encrypted_session")
-                if (value == null) edit.remove("email_password_session") else edit.putString("email_password_session", value)
-                if (!edit.commit()) throw IOException("无法保存登录状态，请检查设备存储空间。")
+                val saved = preferences.commitChanges {
+                    remove("encrypted_session")
+                    if (value == null) remove("email_password_session") else putString("email_password_session", value)
+                }
+                if (!saved) throw IOException("无法保存登录状态，请检查设备存储空间。")
             }
         }, ::accountKey,
     )

@@ -161,7 +161,7 @@ class VideoSearchRepository(
                         if (!response.isSuccessful) {
                             throw serviceError(response.code, response.header("Retry-After")?.toLongOrNull())
                         }
-                        val body = response.body ?: throw VideoServiceException("搜索服务没有返回内容。")
+                        val body = response.body
                         if (body.contentLength() > MAX_RESPONSE_BYTES) {
                             throw VideoServiceException("搜索服务返回了无法读取的数据。")
                         }
@@ -227,7 +227,7 @@ private val VIDEO_URL_TRAILING_PUNCTUATION = setOf('.', ',', ';', ':', '!', '?')
 /** Extracts a canonical video ID from an explicit ID or an official watch/share link. */
 fun parseDirectVideoId(input: String): String? {
     if (input.length > 4096 || input.any { it.code < 32 && it != '\n' && it != '\r' && it != '\t' }) return null
-    val text = input.trim { it.isWhitespace() }
+    val text = input.trim()
     if (text.isEmpty()) return null
     DIRECT_VIDEO_ID_PATTERN.matchEntire(text)?.let { match ->
         val digits = match.groupValues[2]

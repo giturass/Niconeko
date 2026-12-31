@@ -37,7 +37,7 @@ class CreatorRepositoryTest {
         assertEquals(Creator("4", "中の", "https://example.org/icon.jpg"), result)
         assertEquals(result, repository.resolve(video().copy(id = "sm20")))
         assertEquals(1, server.requestCount)
-        val request = server.takeRequest()!!
+        val request = server.takeRequest()
         assertEquals("/v1/users/4", request.path)
         assertEquals("application/json", request.getHeader("Accept"))
         assertNull(request.getHeader("Cookie"))
@@ -51,7 +51,7 @@ class CreatorRepositoryTest {
         val result = repository.resolve(legacy)!!
         assertEquals("中の", result.name)
         assertEquals("4", result.id)
-        val request = server.takeRequest()!!
+        val request = server.takeRequest()
         assertEquals("/api/watch/v3_guest/sm9", request.requestUrl!!.encodedPath)
         assertEquals("*/*", request.getHeader("Accept"))
         assertNotNull(request.requestUrl!!.queryParameter("actionTrackId"))

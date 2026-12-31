@@ -36,7 +36,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -283,7 +287,8 @@ internal fun FeedScreen(
     onRetryGenres: () -> Unit,
     recommendations: Boolean = false,
 ) {
-    var query by rememberSaveable { mutableStateOf(feed.query) }
+    val searchInput = rememberTextFieldState(feed.query)
+    val query = searchInput.text.toString()
     var sortMenu by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     LaunchedEffect(searchMode, query, searchFocused) {
@@ -304,7 +309,7 @@ internal fun FeedScreen(
     var lastSyncedQuery by rememberSaveable { mutableStateOf(feed.query) }
     LaunchedEffect(feed.query) {
         if (feed.query != lastSyncedQuery) {
-            query = feed.query
+            if (query != feed.query) searchInput.setTextAndPlaceCursorAtEnd(feed.query)
             lastSyncedQuery = feed.query
         }
     }
@@ -347,8 +352,7 @@ internal fun FeedScreen(
             item(span = { GridItemSpan(maxLineSpan) }) {
                 if (searchMode) {
                     InlineSearchBar(
-                        value = query,
-                        onValueChange = { query = it },
+                        state = searchInput,
                         onFocusChange = { searchFocused = it },
                         hasResults = feed.query.isNotBlank(),
                         scope = feed.scope,
@@ -359,13 +363,13 @@ internal fun FeedScreen(
                             onBack()
                         },
                         onClear = {
-                            query = ""
+                            searchInput.clearText()
                             onSearch("")
                             runCatching { searchFocusRequester.requestFocus() }
                         },
                         onSubmit = {
                             focusManager.clearFocus()
-                            onSearch(query)
+                            onSearch(searchInput.text.toString())
                         },
                     )
                 } else {
@@ -382,7 +386,7 @@ internal fun FeedScreen(
                                     Row(
                                         modifier = Modifier.fillMaxWidth()
                                             .clickable {
-                                                query = candidate
+                                                searchInput.setTextAndPlaceCursorAtEnd(candidate)
                                                 focusManager.clearFocus()
                                                 onSuggestion(candidate)
                                             }.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -439,7 +443,7 @@ internal fun FeedScreen(
                                 searches.forEach { term ->
                                     Surface(
                                         onClick = {
-                                            query = term
+                                            searchInput.setTextAndPlaceCursorAtEnd(term)
                                             onSuggestion(term)
                                             focusManager.clearFocus()
                                         },
@@ -665,8 +669,7 @@ private fun HomeSearchTrigger(onClick: () -> Unit) {
 
 @Composable
 private fun InlineSearchBar(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
     onFocusChange: (Boolean) -> Unit,
     hasResults: Boolean,
     scope: SearchScope,
@@ -693,21 +696,20 @@ private fun InlineSearchBar(
     }
 
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        state = state,
         modifier = Modifier
             .fillMaxWidth()
             .focusRequester(focusRequester)
             .onFocusChanged { focused = it.isFocused; onFocusChange(it.isFocused) },
-        singleLine = true,
+        lineLimits = TextFieldLineLimits.SingleLine,
         textStyle = MaterialTheme.typography.bodyMedium.copy(
             color = MaterialTheme.colorScheme.onSurface,
             fontWeight = if (hasResults && !focused) FontWeight.Medium else FontWeight.Normal,
         ),
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-        decorationBox = { input ->
+        onKeyboardAction = { onSubmit() },
+        decorator = { input ->
             Surface(
                 shape = CircleShape,
                 color = containerColor,
@@ -739,7 +741,7 @@ private fun InlineSearchBar(
                         modifier = Modifier.weight(1f),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        if (value.isEmpty()) {
+                        if (state.text.isEmpty()) {
                             Text(
                                 text = "搜索视频、标题或标签",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -750,7 +752,7 @@ private fun InlineSearchBar(
                         }
                         input()
                     }
-                    if (value.isNotEmpty()) {
+                    if (state.text.isNotEmpty()) {
                         IconButton(
                             onClick = onClear,
                             modifier = Modifier.size(32.dp),

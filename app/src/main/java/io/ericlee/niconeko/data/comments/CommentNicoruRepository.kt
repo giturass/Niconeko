@@ -143,7 +143,7 @@ class CommentNicoruRepository internal constructor(
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val data = response.use {
-                        val body = it.body ?: throw CommentNicoruException("弹幕服务没有返回内容。")
+                        val body = it.body
                         if (body.contentLength() > MAX_RESPONSE_BYTES || body.source().request(MAX_RESPONSE_BYTES + 1)) {
                             throw CommentNicoruException("弹幕服务返回数据过大，请稍后重试。")
                         }
@@ -177,7 +177,7 @@ internal fun parseCommentNicoruResponse(httpStatus: Int, body: String): JsonObje
         throw commentNicoruServiceError(if (httpStatus !in 200..299) httpStatus else status ?: httpStatus, code)
     }
     if (status == null) invalidNicoruResponse()
-    return root?.get("data") as? JsonObject ?: invalidNicoruResponse()
+    return root["data"] as? JsonObject ?: invalidNicoruResponse()
 }
 
 private fun commentNicoruServiceError(status: Int, code: String) = CommentNicoruException(when {

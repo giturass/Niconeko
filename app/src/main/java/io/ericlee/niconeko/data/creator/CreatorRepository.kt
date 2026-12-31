@@ -142,7 +142,7 @@ class CreatorRepository(
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
                         try {
-                            val root = try { Json.parseToJsonElement(it.body?.readBoundedString().orEmpty()) as? JsonObject }
+                            val root = try { Json.parseToJsonElement(it.body.readBoundedString()) as? JsonObject }
                             catch (_: kotlinx.serialization.SerializationException) { null }
                             // Restricted watch responses may still carry public creator metadata.
                             // Reading it does not grant playback rights or suppress the player's error.

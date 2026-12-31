@@ -131,7 +131,7 @@ private suspend fun Call.awaitJson(): JsonObject = suspendCancellableCoroutine {
             response.use {
                 try {
                     if (!it.isSuccessful) throw IOException("相关推荐暂时无法加载（HTTP ${it.code}）")
-                    val body = it.body ?: throw IOException("相关推荐返回为空")
+                    val body = it.body
                     val maxBytes = 2 * 1024 * 1024L
                     if (body.contentLength() > maxBytes) throw IOException("相关推荐响应过大")
                     val source = body.source()

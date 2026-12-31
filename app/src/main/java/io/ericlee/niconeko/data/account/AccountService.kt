@@ -60,7 +60,7 @@ internal class AccountService(
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     try {
-                        val profile = parseAccountResponse(it.code, it.body?.readBoundedString().orEmpty())
+                        val profile = parseAccountResponse(it.code, it.body.readBoundedString())
                         if (continuation.isActive) continuation.resume(profile)
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWithException(error)

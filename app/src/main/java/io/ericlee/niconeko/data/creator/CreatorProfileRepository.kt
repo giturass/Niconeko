@@ -103,14 +103,14 @@ class CreatorProfileRepository(
             .header("Origin", "https://www.nicovideo.jp").header("Referer", "https://www.nicovideo.jp/").build())
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
-            override fun onFailure(call: Call, error: IOException) {
+            override fun onFailure(call: Call, e: IOException) {
                 if (continuation.isActive) continuation.resumeWithException(CreatorException("主页加载失败，请检查网络后重试。"))
             }
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     try {
                         if (!it.isSuccessful) throw serviceError(it.code)
-                        val root = try { Json.parseToJsonElement(it.body?.readBoundedString().orEmpty()) as? JsonObject }
+                        val root = try { Json.parseToJsonElement(it.body.readBoundedString()) as? JsonObject }
                         catch (_: kotlinx.serialization.SerializationException) { null }
                         if (root == null) invalid()
                         val status = root.obj("meta")?.int("status") ?: invalid()
@@ -199,7 +199,7 @@ class CreatorProfileRepository(
                 response.use {
                     try {
                         if (!it.isSuccessful) throw serviceError(it.code)
-                        val text = it.body?.readBoundedString() ?: invalid()
+                        val text = it.body.readBoundedString()
                         if (continuation.isActive) continuation.resume(text)
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWithException(error)

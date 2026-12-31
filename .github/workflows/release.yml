@@ -23,17 +23,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: '17093898'
-      - name: Install Android SDK
-        run: sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Verify signing secrets are configured
         env:
@@ -62,7 +57,9 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew lintDebug testDebugUnitTest assembleRelease --stacktrace
+        run: |
+          ./gradlew lintDebug testDebugUnitTest assembleRelease --stacktrace --warning-mode all
+          cat app/build/reports/lint-results-debug.txt
 
       - name: Verify and package release APK
         id: pkg
@@ -80,12 +77,14 @@ jobs:
           OUT_APK="Niconeko-${TAG}-release.apk"
           cp "$APK" "$OUT_DIR/$OUT_APK"
           (cd "$OUT_DIR" && sha256sum "$OUT_APK" > SHA256SUMS.txt)
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "apk_path=$OUT_DIR/$OUT_APK" >> "$GITHUB_OUTPUT"
-          echo "checksum_path=$OUT_DIR/SHA256SUMS.txt" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$TAG"
+            echo "apk_path=$OUT_DIR/$OUT_APK"
+            echo "checksum_path=$OUT_DIR/SHA256SUMS.txt"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Niconeko-${{ steps.pkg.outputs.tag }}-release
           path: |

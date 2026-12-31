@@ -274,7 +274,7 @@ class LiveCommentSession internal constructor(
                             }
                         }
                         if (nextCursor == null) throw LiveCommentException("直播评论续传信息缺失。")
-                        cursor = nextCursor!!
+                        cursor = nextCursor
                         failures = 0
                         delay(1000)
                     } catch (cancelled: CancellationException) { throw cancelled }
@@ -369,7 +369,7 @@ class LiveCommentSession internal constructor(
                 try {
                     response.use {
                         if (!it.isSuccessful) throw LiveCommentException("直播评论读取失败（HTTP ${it.code}）。", it.code == 401)
-                        val source = it.body?.source() ?: throw LiveCommentException("直播评论服务返回空响应。")
+                        val source = it.body.source()
                         var frames = 0
                         var bytes = 0L
                         while (continuation.isActive) {

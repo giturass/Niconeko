@@ -268,7 +268,7 @@ class TranslationRepository(
                                 else -> "Bilibili 翻译暂不可用（HTTP ${it.code}），请稍后重试。"
                             })
                         }
-                        val body = it.body?.readBoundedString() ?: throw TranslationException("翻译服务返回了空响应。")
+                        val body = it.body.readBoundedString()
                         if (continuation.isActive) continuation.resume(body)
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWithException(error)

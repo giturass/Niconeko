@@ -24,7 +24,7 @@ class GuestPlaybackRepositoryTest {
             val repository = GuestPlaybackRepository(server.url("/"), server.url("/"), onMetadata = { details = it })
             assertTrue(runCatching { repository.resolve("sm9") }.exceptionOrNull() is PlaybackUnavailable)
             assertEquals("真实标题", details!!.title)
-            assertEquals(listOf("真实标签"), details!!.tags)
+            assertEquals(listOf("真实标签"), details.tags)
             assertEquals(1, server.requestCount)
             repository.close(); repository.awaitClosed()
         }

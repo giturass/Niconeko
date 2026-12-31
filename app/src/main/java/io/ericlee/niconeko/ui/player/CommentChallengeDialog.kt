@@ -1,5 +1,6 @@
 package io.ericlee.niconeko.ui.player
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.http.SslError
 import androidx.core.net.toUri
@@ -75,7 +76,16 @@ private fun TurnstileContent(request: CommentChallengeRequest, controller: Comme
     val context = LocalContext.current
     var loading by remember(request.id) { mutableStateOf(true) }
     val created = remember(context, request.id) {
-        runCatching { TurnstileView(context, request, controller) { loading = false } }
+        runCatching {
+            TurnstileView(context).apply {
+                try {
+                    initialize(request, controller) { loading = false }
+                } catch (failure: Throwable) {
+                    runCatching { release() }
+                    throw failure
+                }
+            }
+        }
     }
     val view = created.getOrNull()
     LaunchedEffect(request.id, view) {
@@ -93,22 +103,17 @@ private fun TurnstileContent(request: CommentChallengeRequest, controller: Comme
     } else Box(Modifier.fillMaxWidth().height(190.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 }
 
-private class TurnstileView(
-    context: Context,
-    private val request: CommentChallengeRequest,
-    private val controller: CommentChallengeController,
-    private val onReady: () -> Unit,
-) : WebView(context) {
+private class TurnstileView(context: Context) : WebView(context) {
     private val nonce = UUID.randomUUID().toString().replace("-", "")
     private var channel: Array<WebMessagePort>? = null
     private var bridged = false
     private var released = false
 
-    init {
-        try { initialize() } catch (failure: Throwable) { runCatching { release() }; throw failure }
-    }
+    // Turnstile requires JS. The page has a nonce CSP, a restricted origin and no main-frame navigation.
+    @SuppressLint("SetJavaScriptEnabled")
+    fun initialize(request: CommentChallengeRequest, controller: CommentChallengeController, onReady: () -> Unit) {
+        fun fail() { controller.fail(request.id, "验证暂时无法完成，请重试。") }
 
-    private fun initialize() {
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         settings.apply {
             javaScriptEnabled = true
@@ -192,7 +197,6 @@ private class TurnstileView(
         destroy()
     }
 
-    private fun fail() { controller.fail(request.id, "验证暂时无法完成，请重试。") }
 }
 
 internal fun isTurnstileResourceAllowed(url: String): Boolean = runCatching {

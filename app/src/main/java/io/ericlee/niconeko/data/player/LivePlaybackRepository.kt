@@ -229,7 +229,7 @@ class LivePlaybackRepository internal constructor(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val status = response?.code
-                response?.body?.close()
+                response?.close()
                 terminate(liveConnectionError(t, status, if (synchronized(lock) { socketOpened })
                     LivePlaybackStage.WatchingSession else LivePlaybackStage.WatchingHandshake, authenticated))
             }
@@ -265,8 +265,8 @@ class LivePlaybackRepository internal constructor(
                     try {
                         val text = response.use {
                             if (!it.isSuccessful) throw liveConnectionError(IOException(), it.code, stage, authenticated)
-                            if ((it.body?.contentLength() ?: 0) > 8 * 1024 * 1024) throw LivePlaybackException("直播服务返回的数据过大，请重试。")
-                            val body = it.body?.readBoundedString() ?: throw LivePlaybackException("直播服务返回了空响应。")
+                            if (it.body.contentLength() > 8 * 1024 * 1024) throw LivePlaybackException("直播服务返回的数据过大，请重试。")
+                            val body = it.body.readBoundedString()
                             if (body.length > 8 * 1024 * 1024) throw LivePlaybackException("直播服务返回的数据过大，请重试。")
                             body
                         }

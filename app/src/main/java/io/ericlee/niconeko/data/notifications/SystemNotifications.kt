@@ -23,6 +23,7 @@ import io.ericlee.niconeko.MainActivity
 import io.ericlee.niconeko.R
 import io.ericlee.niconeko.data.account.EncryptedSessionStore
 import io.ericlee.niconeko.data.account.SessionSnapshotCodec
+import io.ericlee.niconeko.data.preferences.commitChanges
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.encodeToString
@@ -59,9 +60,11 @@ class SystemNotifications(context: Context) {
         val work = WorkManager.getInstance(context)
         work.cancelUniqueWork(WORK_NAME)
         cancelAccountNotifications()
-        val edit = preferences.edit().putLong(KEY_REVISION, revision).putString(KEY_EPOCH, UUID.randomUUID().toString())
-        if (validId == null) edit.remove(KEY_USER) else edit.putString(KEY_USER, validId)
-        disabledInProcess = !edit.commit()
+        disabledInProcess = !preferences.commitChanges {
+            putLong(KEY_REVISION, revision)
+            putString(KEY_EPOCH, UUID.randomUUID().toString())
+            if (validId == null) remove(KEY_USER) else putString(KEY_USER, validId)
+        }
         if (!disabledInProcess) schedule()
     }
 
@@ -92,8 +95,11 @@ class SystemNotifications(context: Context) {
         val previous = NotificationDeliveryState(preferences.getBoolean("initialized_$userId", false),
             runCatching { Json.decodeFromString<List<String>>(preferences.getString("seen_$userId", "[]") ?: "[]") }.getOrDefault(emptyList()))
         val decision = SystemNotificationPolicy.observe(previous, unique.map { it.id }, unique.filter { it.unread }.map { it.id }.toSet())
-        if (!preferences.edit().putBoolean("initialized_$userId", true)
-                .putString("seen_$userId", Json.encodeToString(decision.state.seenIds)).commit()) return false
+        val saved = preferences.commitChanges {
+            putBoolean("initialized_$userId", true)
+            putString("seen_$userId", Json.encodeToString(decision.state.seenIds))
+        }
+        if (!saved) return false
         unique.filterNot { it.unread }.forEach { manager.cancel(tag(userId), notificationId(it.id)) }
         if (foreground || !permissionAvailable()) return true
         for (message in unique.filter { it.id in decision.newUnreadIds }.take(MAX_ALERTS_PER_SYNC)) {

@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -181,7 +183,7 @@ private fun CommentListItem(
                         enabled = !nicoruBusy,
                         role = Role.Button,
                         onClickLabel = if (nicorued) "已微笑" else "微笑",
-                        onClick = { onNicoru?.invoke(comment) },
+                        onClick = { onNicoru(comment) },
                     )
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -540,9 +542,8 @@ internal fun selectCommentCommand(input: String, value: String): String {
 
 @Composable
 internal fun FullscreenCommentInput(
-    body: String,
+    input: TextFieldState,
     sending: Boolean,
-    onBodyChange: (String) -> Unit,
     onSend: () -> Unit,
     onOpenCommands: () -> Unit,
     onFocusChanged: (Boolean) -> Unit,
@@ -553,6 +554,7 @@ internal fun FullscreenCommentInput(
 ) {
     val busy = sending || translating
     val active = enabled && !busy
+    val body = input.text.toString()
     val canSend = active && body.isNotBlank() &&
         (translateToJapanese || commentBodyCodePointCount(body) <= CommentPostRepository.MAX_BODY_CODE_POINTS)
     Row(modifier.heightIn(min = 44.dp)
@@ -563,14 +565,14 @@ internal fun FullscreenCommentInput(
             Icon(NicoSymbol.Tune.vector, "弹幕命令", tint = if (active) Color.White else Color.White.copy(alpha = 0.4f),
                 modifier = Modifier.size(18.dp))
         }
-        BasicTextField(value = body, onValueChange = onBodyChange, enabled = active, singleLine = true,
+        BasicTextField(state = input, enabled = active, lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = MaterialTheme.typography.labelMedium.copy(color = Color.White), cursorBrush = SolidColor(Color.White),
             modifier = Modifier.weight(1f).padding(vertical = 10.dp).onFocusChanged { onFocusChanged(it.isFocused) },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
-            decorationBox = { inner ->
+            onKeyboardAction = { if (canSend) onSend() },
+            decorator = { inner ->
                 Box {
-                    if (body.isEmpty()) Text(
+                    if (input.text.isEmpty()) Text(
                         if (translateToJapanese) "发个弹幕（转日语）…" else "发个弹幕…",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.65f),

@@ -103,11 +103,11 @@ class NotificationsRepository(
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
                         try {
-                            val body = it.body?.source()?.let { source ->
+                            val body = it.body.source().let { source ->
                                 source.request(MAX_BODY_BYTES + 1)
                                 if (source.buffer.size > MAX_BODY_BYTES) invalid()
                                 source.buffer.readUtf8()
-                            }.orEmpty()
+                            }
                             val data = parseNotificationResponse(it.code, body)
                             if (continuation.isActive) continuation.resume(data)
                         } catch (error: Exception) {

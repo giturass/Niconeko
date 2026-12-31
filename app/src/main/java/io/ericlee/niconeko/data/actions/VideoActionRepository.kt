@@ -431,7 +431,7 @@ private suspend fun Call.awaitResponse(write: Boolean): JsonObject? = suspendCan
         override fun onResponse(call: Call, response: Response) {
             try {
                 val root = response.use {
-                    val text = it.body?.readBoundedString().orEmpty()
+                    val text = it.body.readBoundedString()
                     val result = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
                     val meta = result?.get("meta") as? JsonObject
                     val status = meta?.number("status")?.takeIf { status -> status in 100L..599L }?.toInt()

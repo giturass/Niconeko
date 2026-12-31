@@ -58,7 +58,7 @@ class AccountSocialService(
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
                         try {
-                            val counts = parseAccountSocialCounts(userId, it.code, it.body?.readBoundedString().orEmpty())
+                            val counts = parseAccountSocialCounts(userId, it.code, it.body.readBoundedString())
                             if (continuation.isActive) continuation.resume(counts)
                         } catch (error: Exception) {
                             if (continuation.isActive) continuation.resumeWithException(error)

@@ -94,7 +94,7 @@ class SocialRelationsRepository(
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val page = response.use { res ->
-                            val body = res.body?.readBoundedString().orEmpty()
+                            val body = res.body.readBoundedString()
                             when (tab) {
                                 SocialTab.Following -> parseUserRelationPage(res.code, body, followingList = true)
                                 SocialTab.Followers -> parseUserRelationPage(res.code, body, followingList = false)

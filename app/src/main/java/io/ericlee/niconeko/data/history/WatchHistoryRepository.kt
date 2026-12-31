@@ -78,7 +78,7 @@ class WatchHistoryRepository(
                     try {
                         val result = response.use {
                             if (!it.isSuccessful) throw serviceError(it.code)
-                            parseWatchHistoryPage(it.body?.readBoundedString() ?: invalidResponse(), cursor, limit)
+                            parseWatchHistoryPage(it.body.readBoundedString(), cursor, limit)
                         }
                         if (continuation.isActive) continuation.resume(result)
                     } catch (error: Exception) {

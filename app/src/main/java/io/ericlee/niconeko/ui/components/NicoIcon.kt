@@ -54,7 +54,16 @@ enum class NicoSymbol(private val path: String) {
 @Composable
 fun NicoIcon(
     symbol: NicoSymbol,
-    description: String? = null,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+) {
+    NicoIcon(symbol, description = null, modifier = modifier, tint = tint)
+}
+
+@Composable
+fun NicoIcon(
+    symbol: NicoSymbol,
+    description: String?,
     modifier: Modifier = Modifier,
     tint: Color = LocalContentColor.current,
 ) {

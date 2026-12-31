@@ -472,7 +472,7 @@ private suspend fun Call.awaitFollowedLiveJson(): JsonObject = suspendCancellabl
             try {
                 val root = response.use {
                     if (!it.isSuccessful) throw followedLiveError(it.code)
-                    val body = it.body ?: throw invalidFollowedLiveResponse()
+                    val body = it.body
                     val source = body.source()
                     source.request(2 * 1024 * 1024L + 1)
                     val bytes = source.buffer.readByteArray()

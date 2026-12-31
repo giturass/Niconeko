@@ -19,6 +19,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -315,6 +317,25 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         }, translateToJapanese = translationModel?.let { model -> { text -> model.translateToJapanese(text) } })
     }
     val sendState by sender.state.collectAsState()
+    val commentInput = remember(sender) { TextFieldState() }
+    LaunchedEffect(sender) {
+        // Observe the sender directly so a delayed recomposition cannot overwrite newer keystrokes.
+        var synced = commentInput.text.toString()
+        launch {
+            snapshotFlow { commentInput.text.toString() }.collect { text ->
+                if (text != synced) {
+                    synced = text
+                    sender.edit(text)
+                }
+            }
+        }
+        sender.state.collect { state ->
+            if (state.body != synced) {
+                synced = state.body
+                if (commentInput.text.toString() != synced) commentInput.setTextAndPlaceCursorAtEnd(synced)
+            }
+        }
+    }
     val translationRevisionState = translationModel?.revision?.collectAsState()
     fun cancelFullscreenComment() {
         sender.cancel()
@@ -694,15 +715,16 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         minimized = minimized, onExpand = onExpand, onCloseMini = onCloseMini,
         isLive = isLive,
         commentState = sendState,
-        onCommentBodyChange = { body ->
-            if (!sender.state.value.open) openComposer(false)
-            sender.edit(body)
-        },
+        commentInput = commentInput,
         onSendComment = {
             if (!sender.state.value.open) openComposer(false)
+            sender.edit(commentInput.text.toString())
             sender.send(translateBeforeSend = danmaku.translateOutgoingToJapanese)
         },
-        onOpenCommentCommands = { openComposer(true) },
+        onOpenCommentCommands = {
+            sender.edit(commentInput.text.toString())
+            openComposer(true)
+        },
         onCommentFocusChanged = { focused ->
             if (focused) openComposer(false)
             else if (!showCommentDialog && !sender.state.value.busy) {
@@ -750,7 +772,10 @@ private fun NativePlayerContent(videoId: String, onRetry: () -> Unit, modifier: 
         dismissButton = { TextButton(onClick = { panel = null }) { Text("取消") } })
     else panel?.takeUnless { minimized || inPictureInPicture }?.let { currentPanel ->
         ModalBottomSheet(onDismissRequest = { panel = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            sheetState = rememberBottomSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            ),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
             Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {

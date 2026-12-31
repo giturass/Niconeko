@@ -111,7 +111,7 @@ class FollowRepository(
                 try {
                     val result = response.use {
                         if (!it.isSuccessful) throw serviceError(it.code, type)
-                        val body = it.body?.readBoundedString() ?: invalidResponse()
+                        val body = it.body.readBoundedString()
                         val root = try { Json.parseToJsonElement(body) as? JsonObject ?: invalidResponse() }
                         catch (_: kotlinx.serialization.SerializationException) { invalidResponse() }
                         val meta = root["meta"] as? JsonObject ?: invalidResponse()

@@ -100,7 +100,7 @@ class LiveCommentSessionTest {
                 session.onWatchMessage(descriptor())
                 session.post("真实原文", 1234, listOf("184", "ue"))
                 assertEquals("postComment", sentMessage!!["type"]!!.jsonPrimitive.content)
-                assertEquals(123L, sentMessage!!["data"]!!.jsonObject["vpos"]!!.jsonPrimitive.longOrNull)
+                assertEquals(123L, sentMessage["data"]!!.jsonObject["vpos"]!!.jsonPrimitive.longOrNull)
                 assertTrue(session.state.value.comments.isEmpty())
             } finally { session.close(); scope.cancel() }
         }

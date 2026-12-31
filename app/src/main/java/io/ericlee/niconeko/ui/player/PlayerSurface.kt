@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -88,16 +89,16 @@ internal fun PlayerSurface(
     onToggleDanmaku: () -> Unit,
     onBack: () -> Unit,
     onPictureInPicture: (() -> Unit)?,
-    onShare: (() -> Unit)? = null,
     onOpenSpeed: () -> Unit,
     onVideoBounds: (Rect) -> Unit,
     modifier: Modifier = Modifier,
+    onShare: (() -> Unit)? = null,
     minimized: Boolean = false,
     onExpand: () -> Unit = {},
     onCloseMini: () -> Unit = {},
     isLive: Boolean = false,
     commentState: CommentSendState,
-    onCommentBodyChange: (String) -> Unit,
+    commentInput: TextFieldState,
     onSendComment: () -> Unit,
     onOpenCommentCommands: () -> Unit,
     onCommentFocusChanged: (Boolean) -> Unit,
@@ -427,9 +428,9 @@ internal fun PlayerSurface(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             FullscreenCommentInput(
-                                body = commentState.body, sending = commentState.sending,
+                                input = commentInput, sending = commentState.sending,
                                 translating = commentState.translating,
-                                onBodyChange = onCommentBodyChange, onSend = onSendComment,
+                                onSend = onSendComment,
                                 onOpenCommands = onOpenCommentCommands, onFocusChanged = onCommentFocusChanged,
                                 enabled = barsVisible, modifier = Modifier.width(inputWidth),
                                 translateToJapanese = danmaku.translateOutgoingToJapanese,

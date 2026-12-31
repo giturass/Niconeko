@@ -134,8 +134,7 @@ internal class CommentSendController(
         job = scope.launch {
             try {
                 val payloadBody = if (shouldTranslate) {
-                    val translator = translateToJapanese ?: return@launch
-                    val translated = translator(current.body).trim()
+                    val translated = translateToJapanese(current.body).trim()
                     if (operation != generation) return@launch
                     if (translated.isBlank()) throw IOException("翻译服务未返回有效日语译文，请重试。")
                     if (translated.codePointCount(0, translated.length) > CommentPostRepository.MAX_BODY_CODE_POINTS) {

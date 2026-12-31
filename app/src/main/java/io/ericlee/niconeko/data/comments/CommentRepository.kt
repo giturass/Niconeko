@@ -98,7 +98,7 @@ class CommentRepository internal constructor(private val client: OkHttpClient, p
             override fun onResponse(call: Call, response: Response) {
                 try {
                     response.use {
-                        val body = response.body ?: throw CommentLoadException("评论服务没有返回内容。")
+                        val body = response.body
                         if (body.contentLength() > MAX_COMMENT_RESPONSE_BYTES) throw oversizedCommentResponse()
                         val source = body.source()
                         if (source.request(MAX_COMMENT_RESPONSE_BYTES + 1)) throw oversizedCommentResponse()
@@ -124,7 +124,7 @@ internal fun parseComments(body: String, httpStatus: Int = 200): List<DanmakuCom
         throw commentLoadServiceError(if (httpStatus !in 200..299) httpStatus else status ?: httpStatus, code)
     }
     if (status != 200) throw invalidCommentResponse()
-    val threads = (root?.get("data") as? JsonObject)?.get("threads") as? JsonArray ?: throw invalidCommentResponse()
+    val threads = (root["data"] as? JsonObject)?.get("threads") as? JsonArray ?: throw invalidCommentResponse()
     val comments = linkedMapOf<String, DanmakuComment>()
     threads.forEach threadLoop@ { thread ->
         val item = thread as? JsonObject ?: return@threadLoop

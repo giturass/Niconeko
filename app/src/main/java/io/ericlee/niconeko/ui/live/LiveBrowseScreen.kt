@@ -2,6 +2,8 @@ package io.ericlee.niconeko.ui.live
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,11 +39,11 @@ fun LiveBrowseScreen(
     onOpen: (LiveProgram) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var query by rememberSaveable { mutableStateOf(state.query) }
+    val searchInput = rememberTextFieldState(state.query)
     var displayedQuery by rememberSaveable { mutableStateOf(state.query) }
     val grid = rememberLazyGridState()
     LaunchedEffect(state.query) {
-        query = state.query
+        if (searchInput.text.toString() != state.query) searchInput.setTextAndPlaceCursorAtEnd(state.query)
         if (displayedQuery != state.query) {
             displayedQuery = state.query
             grid.scrollToItem(0)
@@ -61,8 +63,7 @@ fun LiveBrowseScreen(
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     NicoSearchField(
-                        value = query,
-                        onValueChange = { query = it },
+                        state = searchInput,
                         placeholder = "搜索直播、编号或链接",
                         onSearch = onSearch,
                         showSubmitButton = false,

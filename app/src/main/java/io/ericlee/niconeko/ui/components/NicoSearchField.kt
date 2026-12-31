@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -26,8 +28,7 @@ import androidx.compose.ui.unit.dp
 /** Shared native search field for video and live queries. */
 @Composable
 fun NicoSearchField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
     placeholder: String,
     onSearch: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -36,19 +37,18 @@ fun NicoSearchField(
     trailingBadgeText: String? = null,
 ) {
     val focus = LocalFocusManager.current
-    val submit = { onSearch(value); focus.clearFocus() }
+    val submit = { onSearch(state.text.toString()); focus.clearFocus() }
     if (tonal) {
         val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            state = state,
             modifier = modifier.fillMaxWidth(),
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { submit() }),
-            decorationBox = { input ->
+            onKeyboardAction = { submit() },
+            decorator = { input ->
                 Surface(
                     shape = CircleShape,
                     color = if (isDark) {
@@ -81,7 +81,7 @@ fun NicoSearchField(
                             modifier = Modifier.weight(1f),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            if (value.isEmpty()) {
+                            if (state.text.isEmpty()) {
                                 Text(
                                     text = placeholder,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -93,9 +93,9 @@ fun NicoSearchField(
                             input()
                         }
                         when {
-                            value.isNotEmpty() -> {
+                            state.text.isNotEmpty() -> {
                                 IconButton(
-                                    onClick = { onValueChange(""); onSearch("") },
+                                    onClick = { state.clearText(); onSearch("") },
                                     modifier = Modifier.size(30.dp),
                                 ) {
                                     NicoIcon(
@@ -151,11 +151,10 @@ fun NicoSearchField(
             },
         )
     } else OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
+        state = state,
         modifier = modifier.fillMaxWidth(),
         placeholder = { Text(placeholder) },
-        singleLine = true,
+        lineLimits = TextFieldLineLimits.SingleLine,
         shape = RoundedCornerShape(28.dp),
         leadingIcon = {
             NicoIcon(NicoSymbol.Search, tint = MaterialTheme.colorScheme.primary)
@@ -164,6 +163,6 @@ fun NicoSearchField(
             { IconButton(onClick = submit) { NicoIcon(NicoSymbol.Arrow, "执行搜索") } }
         } else null,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { submit() }),
+        onKeyboardAction = { submit() },
     )
 }

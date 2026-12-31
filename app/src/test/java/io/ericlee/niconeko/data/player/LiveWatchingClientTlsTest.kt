@@ -102,7 +102,7 @@ class LiveWatchingClientTlsTest {
                 original.newCall(Request.Builder().url(server.url("/metadata").newBuilder().host(WATCH_HOST).build()).build())
                     .execute().use { response ->
                         assertEquals(Protocol.HTTP_2, response.protocol)
-                        assertEquals("normal HTTP metadata", response.body?.string())
+                        assertEquals("normal HTTP metadata", response.body.string())
                     }
                 assertTrue(serverFactory.sockets.any { it.applicationProtocol == "h2" })
                 assertEquals(2, server.requestCount)

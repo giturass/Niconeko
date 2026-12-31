@@ -18,6 +18,9 @@ internal fun liveWatchingClient(httpClient: OkHttpClient): OkHttpClient {
         .sslSocketFactory(LiveWatchingSocketFactory(httpClient.sslSocketFactory), trustManager)
         // Disable OkHttp's ALPN setup; the factory retains SNI and the original TLS trust.
         .connectionSpecs(httpClient.connectionSpecs.map { spec ->
+            // OkHttp 5 still has no replacement for suppressing ALPN on just this connection.
+            // LiveWatchingClientTlsTest verifies both the wire behavior and certificate checks.
+            @Suppress("DEPRECATION")
             if (spec.isTls) ConnectionSpec.Builder(spec).supportsTlsExtensions(false).build() else spec
         })
         .protocols(listOf(Protocol.HTTP_1_1))

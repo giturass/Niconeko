@@ -193,7 +193,7 @@ private suspend fun Call.awaitJson(): JsonObject = suspendCancellableCoroutine {
             try {
                 val root = response.use {
                     if (!it.isSuccessful) throw liveServiceError(it.code, null)
-                    val body = it.body ?: invalidLiveResponse()
+                    val body = it.body
                     val source = body.source()
                     source.request(2 * 1024 * 1024L + 1)
                     val bytes = source.buffer.readByteArray()

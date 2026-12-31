@@ -156,7 +156,7 @@ class CommentPostRepository internal constructor(
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val data = response.use {
-                        val body = it.body ?: throw CommentPostException("弹幕服务没有返回内容。")
+                        val body = it.body
                         if (body.contentLength() > MAX_RESPONSE_BYTES || body.source().request(MAX_RESPONSE_BYTES + 1)) {
                             throw CommentPostException("弹幕服务返回数据过大，请稍后重试。")
                         }
@@ -204,7 +204,7 @@ internal fun parseCommentPostResponse(httpStatus: Int, body: String): JsonObject
         throw commentPostServiceError(if (httpStatus !in 200..299) httpStatus else status ?: httpStatus, code)
     }
     if (status == null) invalidPostResponse()
-    return root?.get("data") as? JsonObject ?: invalidPostResponse()
+    return root["data"] as? JsonObject ?: invalidPostResponse()
 }
 
 private fun commentPostServiceError(status: Int, code: String) = CommentPostException(when {

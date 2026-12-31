@@ -7,6 +7,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppPreferencesTest {
+    @Test fun `synchronous changes report both successful and failed commits`() {
+        val storage = MemoryPreferences()
+        assertTrue(storage.commitChanges { putString("user", "1"); putLong("revision", 2L) })
+        assertEquals("1", storage.getString("user", null))
+        assertEquals(2L, storage.getLong("revision", 0L))
+        assertFalse(MemoryPreferences(commitResult = false).commitChanges { remove("user") })
+    }
+
     @Test fun `search history is trimmed deduplicated bounded and clearable`() {
         val storage = MemoryPreferences()
         val preferences = AppPreferences(storage)
@@ -83,7 +91,7 @@ class AppPreferencesTest {
     }
 }
 
-private class MemoryPreferences : SharedPreferences {
+private class MemoryPreferences(private val commitResult: Boolean = true) : SharedPreferences {
     private val values = mutableMapOf<String, Any?>()
     override fun getAll(): MutableMap<String, *> = values.toMutableMap()
     override fun getString(key: String?, defValue: String?): String? = values[key] as? String ?: defValue
@@ -111,7 +119,7 @@ private class MemoryPreferences : SharedPreferences {
         override fun commit(): Boolean {
             if (clearAll) values.clear()
             changes.forEach { (key, value) -> if (value == null) values.remove(key) else values[key] = value }
-            return true
+            return commitResult
         }
         override fun apply() { commit() }
     }

@@ -1,7 +1,8 @@
 package io.ericlee.niconeko.ui
 
-import android.graphics.Bitmap
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -15,6 +16,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -112,17 +114,18 @@ class AccountLoginActivity : ComponentActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
+    // The official sign-in and challenge forms need JS. OfficialLoginPolicy gates top-level navigation.
+    @SuppressLint("SetJavaScriptEnabled")
     private fun createLoginView(): View = try {
         WebView(this).apply {
             webView = this
             isSaveEnabled = false
             setSaveFromParentEnabled(false)
-            settings.javaScriptEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.domStorageEnabled = true
-            runCatching { settings.allowFileAccess = false }
-            runCatching { settings.allowContentAccess = false }
-            runCatching { settings.saveFormData = false }
+            settings.javaScriptEnabled = true
             runCatching { WebView.setWebContentsDebuggingEnabled(false) }
             val manager = CookieManager.getInstance()
             cookies = manager

@@ -131,7 +131,7 @@ class CommunityRepository(
                 try {
                     response.use {
                         if (!it.isSuccessful) throw serviceError(it.code)
-                        val body = it.body?.readBoundedString() ?: invalidResponse()
+                        val body = it.body.readBoundedString()
                         if (continuation.isActive) continuation.resume(body)
                     }
                 } catch (error: IOException) {

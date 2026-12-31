@@ -67,7 +67,7 @@ private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { con
             response.use {
                 try {
                     if (!it.isSuccessful) throw IOException("联想词加载失败（${it.code}）。")
-                    val body = it.body ?: throw IOException("联想词没有返回内容。")
+                    val body = it.body
                     val maxBytes = 64 * 1024L
                     if (body.contentLength() > maxBytes || body.source().request(maxBytes + 1)) {
                         throw IOException("联想词返回了无法读取的数据。")

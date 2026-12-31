@@ -159,7 +159,7 @@ class GuestPlaybackRepository internal constructor(
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
                         try {
-                            val text = it.body?.readBoundedString() ?: throw PlaybackUnavailable("播放服务返回了空响应")
+                            val text = it.body.readBoundedString()
                             val result = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
                             if (result == null) throw PlaybackUnavailable(
                                 if (it.code == 406) "$stage 失败：服务器不接受当前请求（HTTP 406）"
