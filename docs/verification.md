@@ -1,5 +1,13 @@
 # 修复与验证记录
 
+## Release CI 内存配置修复（2026-12-31）
+
+- [失败运行 52976802594](https://github.com/giturass/Niconeko/actions/runs/52976802594) 构建提交 `7cee3ab`。签名配置检查及密钥解码成功，但 `:app:compileDebugKotlin` 抛出 `OutOfMemoryError: Java heap space`，随后退出；尚未执行 Release 打包及验签。日志同时报告 320 MB Metaspace 不足。
+- 原因是 GitHub Actions 继承了上一轮写入 `gradle.properties` 的 Termux 低内存默认值。提交 `a7a5a8b` 在 Release 工作流中明确覆盖 JVM 参数为 3 GB 堆和 1 GB Metaspace，并使用 `--no-daemon --max-workers=1 --no-parallel`。Termux 的 512 MB 堆、320 MB Metaspace、单处理器及 SerialGC 配置保留。
+- 本地检查通过：构建步骤 shell 语法、JVM 参数作为单个命令参数传递、三个检查任务和单 worker 参数，以及 `git diff --check`。本轮没有修改应用源码。
+- [成功复验运行 52979514133](https://github.com/giturass/Niconeko/actions/runs/52979514133) 构建提交 `a7a5a8b`，完整通过 `lintDebug`、`testDebugUnitTest`、R8 和 `assembleRelease`；Lint 输出 `No issues found`，APK v2、v3 验签及产物上传通过。此次显式使用 `create_release=false`，GitHub Release 发布步骤跳过，临时密钥清理成功。
+- 下载的 Release APK 与产物中的 `SHA256SUMS.txt` 一致，ZIP 完整性检查通过；3,873,093 字节，SHA-256：`4e809a0b2cb3dee560e67226de26a55c932e8f9b601955015f1a41ccd9cd29df`。本地交付副本为 `app/build/outputs/apk/release/Niconeko-v1.0.0-release-ci-52979514133.apk`。
+
 ## 功能修复、后台优化与职责拆分（2026-12-31）
 
 基于 `4402bb7` 的工作区修改。
