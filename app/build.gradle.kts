@@ -80,6 +80,18 @@ kotlin {
     }
 }
 
+val okHttpVersion = "5.5.1"
+
+// Local JVM tests have no Android assets. Use OkHttp's JVM public suffix list for cookie checks.
+configurations.configureEach {
+    if (name.endsWith("UnitTestRuntimeClasspath")) {
+        resolutionStrategy.dependencySubstitution {
+            substitute(module("com.squareup.okhttp3:okhttp"))
+                .using(module("com.squareup.okhttp3:okhttp-jvm:$okHttpVersion"))
+        }
+    }
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
@@ -101,7 +113,6 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
-    val okHttpVersion = "5.5.1"
     implementation("com.squareup.okhttp3:okhttp:$okHttpVersion")
     implementation("io.coil-kt:coil-compose:2.7.0")
 
